@@ -61,17 +61,11 @@ void archThreadJoin(void* thread, int timeout)
     SDL_WaitThread(sdlThread, NULL);
 }
 
-void  archThreadDestroy(void* thread) 
+void archThreadDestroy(void* thread)
 {
-    int threadReturnValue;
-    SDL_Thread* sdlThread = (SDL_Thread*)thread;
-
-    // DEPRECATED in sdl2 -- SDL_KillThread(sdlThread);
-    printf ("I'm killing the thread  %d\n", sdlThread);
-    SDL_WaitThread(sdlThread, &threadReturnValue);
-    printf ("Thread returned value %d\n", threadReturnValue);
-
-
+    /* SDL_WaitThread() in archThreadJoin() already
+       releases the SDL thread resources. */
+    (void)thread;
 }
 
 void archThreadSleep(int milliseconds) 

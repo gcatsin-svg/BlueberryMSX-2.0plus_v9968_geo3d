@@ -272,7 +272,7 @@ void keyboardUpdate(SDL_KeyboardEvent *event)
 static int evdevFds[EVDEV_MAX_FDS];
 static int evdevFdCount = 0;
 static pthread_t evdevThreadId;
-static volatile int evdevRunning = 0;
+static int evdevRunning = 0;
 
 static SDL_Scancode evdevKeyToScancode(unsigned int key)
 {
@@ -510,7 +510,7 @@ static void *evdevThreadMain(void *arg)
 	struct input_event ev;
 	int maxfd, fd, i;
 	fd_set rfds;
-	while (evdevRunning) {
+	while (__atomic_load_n(&evdevRunning, __ATOMIC_ACQUIRE)) {
 		FD_ZERO(&rfds);
 		maxfd = -1;
 		for (i = 0; i < evdevFdCount; i++) {
@@ -518,12 +518,17 @@ static void *evdevThreadMain(void *arg)
 			if (evdevFds[i] > maxfd) maxfd = evdevFds[i];
 		}
 		if (maxfd < 0) break;
-		if (select(maxfd + 1, &rfds, NULL, NULL, NULL) < 0) {
+		struct timeval timeout = {0, 100000};
+        int ready = select(maxfd + 1, &rfds, NULL, NULL, &timeout);
+        if (ready == 0) continue;
+        if (!__atomic_load_n(&evdevRunning, __ATOMIC_ACQUIRE)) break;
+        if (ready < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
 		for (fd = 0; fd < evdevFdCount; fd++) {
-			while (FD_ISSET(evdevFds[fd], &rfds)) {
+			while (__atomic_load_n(&evdevRunning, __ATOMIC_ACQUIRE) &&
+                   FD_ISSET(evdevFds[fd], &rfds)) {
 				ssize_t len;
 				SDL_Event sev;
 				SDL_Scancode sc;
@@ -613,10 +618,10 @@ int piKeyboardEvdevInit(void)
 		fprintf(stderr, "evdev kbd: no EV_KEY devices found\n");
 		return -1;
 	}
-	evdevRunning = 1;
+	__atomic_store_n(&evdevRunning, 1, __ATOMIC_RELEASE);
 	if (pthread_create(&evdevThreadId, NULL, evdevThreadMain, NULL) != 0) {
 		fprintf(stderr, "evdev kbd: pthread_create failed\n");
-		evdevRunning = 0;
+		__atomic_store_n(&evdevRunning, 0, __ATOMIC_RELEASE);
 		return -1;
 	}
 	return 0;
@@ -625,7 +630,7 @@ int piKeyboardEvdevInit(void)
 void piKeyboardEvdevDestroy(void)
 {
 	int i;
-	evdevRunning = 0;
+	__atomic_store_n(&evdevRunning, 0, __ATOMIC_RELEASE);
 	pthread_join(evdevThreadId, NULL);
 	for (i = 0; i < evdevFdCount; i++) {
 		ioctl(evdevFds[i], EVIOCGRAB, 0);

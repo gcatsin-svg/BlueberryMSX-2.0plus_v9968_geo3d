@@ -141,7 +141,6 @@ void archTrap(UInt8 value)
 void archQuit()
 {
 	doQuit = 1;
-	SDL_Quit();
 	//system("sudo aconnect -x");
 }
 
@@ -600,8 +599,10 @@ fprintf(stderr, "[PI CMDLINE] argc=%d szLine=<%s>\n", argc, szLine);
 	    if (SDL_WaitEventTimeout(&event, 100)) {
 	        do {
 	            handleEvent(&event);
-	        } while (SDL_PollEvent(&event));
+	        } while (!doQuit && SDL_PollEvent(&event));
 	    }
+
+	    if (doQuit) break;
 
 	    piMouseEvdevPoll();
 
@@ -621,21 +622,22 @@ fprintf(stderr, "[PI CMDLINE] argc=%d szLine=<%s>\n", argc, szLine);
 	    }
 	}
 
-	videoDestroy(video);
-	propDestroy(properties);
-	archSoundDestroy();
-	mixerDestroy(mixer);
-	gpioShutdown();
-
-#ifdef RASPI_GPIO
-	//gpioTogglePowerLed(0);
-#endif
-
-	piDestroyVideo();
 	piDestroyUdev();
-	piMouseEvdevDestroy();
         piKeyboardEvdevDestroy();
-	fprintf(stderr,"PiMain is calling SDL_Quit()");
+        piMouseEvdevDestroy();
+
+        if (emulatorGetState() != EMU_STOPPED) {
+            emulatorStop();
+        }
+
+        archSoundDestroy();
+        piDestroyVideo();
+        videoDestroy(video);
+        mixerDestroy(mixer);
+        propDestroy(properties);
+        gpioShutdown();
+
+        fprintf(stderr,"PiMain is calling SDL_Quit()");
 	SDL_Quit();
 #ifdef RPMC_FRONTLED
     frontled(0);

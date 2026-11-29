@@ -892,7 +892,26 @@ void shortcutCheckUp(Shortcuts* s, int type, int mods, long keySym)
         s->state.maxSpeedIsSet = 0;
     }
 
-    if (HOTKEY_EQ(key, quitHotKey)) actionQuit();
+    if (type == HOTKEY_TYPE_KEYBOARD && keySym == SDLK_F10) {
+        if (mods & KMOD_ALT) {
+            actionToggleScanlinesEnable();
+            return;
+        }
+        if (mods & KMOD_CTRL) {
+            actionToggleVideoSetForce4x3ratio();
+            return;
+        }
+        if (mods == 0) {
+            actionQuit();
+            return;
+        }
+    }
+
+    if (type == HOTKEY_TYPE_KEYBOARD &&
+        mods == 0 && keySym == SDLK_F12) {
+        actionQuit();
+        return;
+    }
 
     if (HOTKEY_EQ(key, disableFrameskipHotKey)) {
         properties->video.frameSkip = 0;
