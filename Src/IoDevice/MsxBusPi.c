@@ -265,6 +265,14 @@ void SetData(int ioflag, int flag, int delay, unsigned char byte)
     GPIO_SET = MSX_CONTROLS;
     GPIO_SET = LE_D;
     GPIO_CLR = LE_C;
+
+    // Precharge data bus to FF after write cycle
+    SetDelay(10);
+    GPIO_SET = 0xff;
+    GPIO_CLR = LE_D;
+    SetDelay(30);
+    GPIO_SET = LE_D;
+
 }   
 
 unsigned char GetData(int flag, int rflag, int delay)
