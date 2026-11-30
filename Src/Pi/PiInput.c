@@ -587,26 +587,35 @@ int piKeyboardEvdevInit(void)
 			close(fd);
 			continue;
 		}
-		if (!(bits[EV_KEY / 8] & (1 << (EV_KEY % 8))) ||
-		     (bits[EV_ABS / 8] & (1 << (EV_ABS % 8)))) {
-			close(fd);
-			continue;
-		}
-		/* Exclude mouse devices from keyboard input. */
-                unsigned char keybits[KEY_MAX / 8 + 1] = {0};
-                if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) >= 0 &&
-                    (keybits[BTN_LEFT / 8] & (1 << (BTN_LEFT % 8)))) {
-                        fprintf(stderr, "evdev kbd: skipping mouse %s\n", path);
-                        close(fd);
-                        continue;
-                }
+		if (!(bits[EV_KEY / 8] & (1 << (EV_KEY % 8)))) {
+                    close(fd);
+                    continue;
+            }
 
-                /* Grab the device exclusively: while we hold the grab the
+            /* Detect keyboards by their actual key capabilities. */
+            unsigned char keybits[KEY_MAX / 8 + 1] = {0};
+
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0 ||
+                !(keybits[KEY_A / 8] & (1 << (KEY_A % 8))) ||
+                !(keybits[KEY_ENTER / 8] & (1 << (KEY_ENTER % 8))) ||
+                !(keybits[KEY_SPACE / 8] & (1 << (KEY_SPACE % 8)))) {
+                    close(fd);
+                    continue;
+            }
+
+            int sharedMouse =
+                (keybits[BTN_LEFT / 8] & (1 << (BTN_LEFT % 8))) != 0;
+
+            if (sharedMouse) {
+                    fprintf(stderr, "evdev kbd: shared keyboard/mouse %s\n", path);
+            }
+
+            /* Grab the device exclusively: while we hold the grab the
 		 * kernel delivers its events only to us, so keystrokes no
 		 * longer leak to the console tty (no echo, no shell input,
 		 * no Ctrl+C -> SIGINT). The grab is released automatically
 		 * when the fd is closed (exit or crash). */
-		if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+		if (!sharedMouse && ioctl(fd, EVIOCGRAB, 1) < 0) {
 			fprintf(stderr, "evdev kbd: EVIOCGRAB %s failed: %s\n", path, strerror(errno));
 		}
 		evdevFds[evdevFdCount++] = fd;
