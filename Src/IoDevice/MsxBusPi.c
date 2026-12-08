@@ -50,6 +50,9 @@ void *gpio_map;
  
 // I/O access
 volatile unsigned *gpio;
+
+static unsigned gpio_fsel0_input;
+static unsigned gpio_fsel0_output;
 volatile unsigned *gpio10;
 volatile unsigned *gpio7;
 volatile unsigned *gpio13;
@@ -219,7 +222,7 @@ void SetAddress(unsigned short addr)
     GPIO_CLR = LE_C;
     GPIO_CLR = LE_A | DAT_DIR;
 
-    gpio[0] = (gpio[0] & ~0x00ffffffu) | 0x00249249u;
+    gpio[0] = gpio_fsel0_output;
 
     GPIO_CLR = 0xffff;
     GPIO_SET = addr;
@@ -243,7 +246,7 @@ void SetData(int ioflag, int flag, int delay, unsigned char byte)
     GPIO_SET = LE_D;
     GPIO_CLR = DAT_DIR;
 
-    gpio[0] = (gpio[0] & ~0x00ffffffu) | 0x00249249u;
+    gpio[0] = gpio_fsel0_output;
 
     GPIO_CLR = 0xff;
     GPIO_SET = byte;
@@ -281,7 +284,7 @@ unsigned char GetData(int flag, int rflag, int delay)
 
     GPIO_SET = LE_D;
 
-    gpio[0] &= ~0x00ffffffu;
+    gpio[0] = gpio_fsel0_input;
 
     GPIO_SET = DAT_DIR;
     SetDelay(10);
@@ -402,6 +405,10 @@ int setup_io()
             else
                 bcm2835_gpio_fsel(i, BCM2835_GPIO_FSEL_OUTP);
         }
+
+        /* Cache GPIO 8/9 configuration after GPIO setup. */
+        gpio_fsel0_input = gpio[0] & ~0x00ffffffu;
+        gpio_fsel0_output = gpio_fsel0_input | 0x00249249u;
 
         gpio10 = gpio+10;
 	gpio7 = gpio+7;
