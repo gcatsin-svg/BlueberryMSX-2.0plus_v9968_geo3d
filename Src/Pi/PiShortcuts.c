@@ -179,8 +179,8 @@ static int sdlkeys[256] = {
     0,
     0,
     0,
-    0,//SDLK_NUMLOCKCLEAR ,
-    0,//SDLK_SCROLLLOCK ,
+    SDLK_NUMLOCKCLEAR,
+    SDLK_SCROLLLOCK,
     0,
     0,
     0,
@@ -563,9 +563,9 @@ extern Properties *properties;
 } ShortcutHotkey;*/
 
 typedef struct {
-    unsigned type : 8;
-    unsigned mods : 8;
-    long key  : 8;
+    unsigned int type;
+    unsigned int mods;
+    SDL_Keycode key;
 } ShortcutHotkey;
 
 struct IniFile
@@ -626,7 +626,7 @@ struct Shortcuts {
     ShortcutHotkey cartRemove[2];
     ShortcutHotkey cartAutoReset;
 
-    ShortcutHotkey diskChange[0];
+    ShortcutHotkey diskChange[1];
     ShortcutHotkey diskRemove[2];
     ShortcutHotkey diskAutoReset;
 
@@ -663,7 +663,12 @@ struct Shortcuts {
 
 #define LOAD_SHORTCUT(hotkey) loadShortcut(iniFile, #hotkey, &shortcuts->hotkey)
 
-#define HOTKEY_EQ(hotkey1, hotkey2) (*(UInt32*)&hotkey1 == *(UInt32*)&hotkey2)
+#define HOTKEY_EQ(a, b) ( \
+    (a).type != HOTKEY_TYPE_NONE && \
+    (a).key != 0 && (b).key != 0 && \
+    (a).type == (b).type && \
+    (a).mods == (b).mods && \
+    (a).key == (b).key)
 
 ShortcutHotkey toSDLhotkey(ShortcutHotkey hotkey)
 {
@@ -680,7 +685,8 @@ ShortcutHotkey toSDLhotkey(ShortcutHotkey hotkey)
 			if (hotkey.mods & KBD_RALT)    sdlmod |= KMOD_RALT;
 			if (hotkey.mods & KBD_LWIN)    sdlmod |= KMOD_LGUI;
 			if (hotkey.mods & KBD_RWIN)    sdlmod |= KMOD_RGUI; 
-			key = sdlkeys[hotkey.key];
+			if (hotkey.key >= 0 && hotkey.key < 256)
+                        key = sdlkeys[hotkey.key];
 			break;
 		case HOTKEY_TYPE_JOYSTICK:
 			break;
@@ -744,9 +750,7 @@ static int stringToMod(const char* name)
     return 0;
 }
 
-static ShortcutHotkey int2hotkey(int* hotkey) {
-    return *(ShortcutHotkey*)hotkey;
-}
+
 
 static void loadShortcut(IniFile *iniFile, char* name, ShortcutHotkey* hotkey)
 {
@@ -778,11 +782,16 @@ static void loadShortcut(IniFile *iniFile, char* name, ShortcutHotkey* hotkey)
     // }
 // #else
 //	sscanf(strtok(buffer, "="), "%"SCNx32, hotkey);	
-    sscanf(buffer, "%X", hotkey);
-	toSDLhotkey(*hotkey);
-//#endifma	
-	//printf("shortcut:%s - %s,%08x -> %08x\n", name, shortcutsToString(*hotkey), *hotkey, toSDLhotkey(*hotkey));
-	*hotkey = toSDLhotkey(*hotkey);
+    unsigned int raw = 0;
+
+    if (sscanf(buffer, "%X", &raw) != 1)
+        return;
+
+    hotkey->type = raw & 0xff;
+    hotkey->mods = (raw >> 8) & 0xff;
+    hotkey->key  = (raw >> 16) & 0xffff;
+
+    *hotkey = toSDLhotkey(*hotkey);
 }
 
 void shortcutsSetDirectory(char* directory)
