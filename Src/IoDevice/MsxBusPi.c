@@ -41,6 +41,83 @@
 #include <pthread.h>
 
 #include "barrier.h"
+
+/* MSX bus performance profiling */
+static int msxbus_profile_enabled = 0;
+
+static unsigned long long profile_mem_rd;
+static unsigned long long profile_mem_wr;
+static unsigned long long profile_io_rd;
+static unsigned long long profile_io_wr;
+static unsigned long long profile_int_check;
+
+static unsigned int profile_tick;
+static struct timespec profile_start;
+
+static void msxbus_profile_init(void)
+{
+    const char *env = getenv("MSXBUS_PROFILE");
+
+    msxbus_profile_enabled = env && env[0] == '1';
+
+    profile_mem_rd = 0;
+    profile_mem_wr = 0;
+    profile_io_rd = 0;
+    profile_io_wr = 0;
+    profile_int_check = 0;
+    profile_tick = 0;
+
+    if (msxbus_profile_enabled) {
+        clock_gettime(CLOCK_MONOTONIC, &profile_start);
+        fprintf(stderr, "[MSXBUS PROFILE] enabled\n");
+    }
+}
+
+static inline void msxbus_profile_poll(void)
+{
+    struct timespec now;
+    double elapsed;
+
+    if ((++profile_tick & 4095u) != 0)
+        return;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
+    elapsed = (double)(now.tv_sec - profile_start.tv_sec)
+            + (double)(now.tv_nsec - profile_start.tv_nsec)
+              / 1000000000.0;
+
+    if (elapsed < 1.0)
+        return;
+
+    fprintf(stderr,
+        "[MSXBUS PROFILE] dt=%.3f "
+        "MEM_RD=%.0f/s MEM_WR=%.0f/s "
+        "IO_RD=%.0f/s IO_WR=%.0f/s "
+        "INT_CHECK=%.0f/s\n",
+        elapsed,
+        profile_mem_rd / elapsed,
+        profile_mem_wr / elapsed,
+        profile_io_rd / elapsed,
+        profile_io_wr / elapsed,
+        profile_int_check / elapsed);
+
+    profile_mem_rd = 0;
+    profile_mem_wr = 0;
+    profile_io_rd = 0;
+    profile_io_wr = 0;
+    profile_int_check = 0;
+    profile_start = now;
+}
+
+#define MSXBUS_PROFILE_COUNT(counter) do { \
+    if (msxbus_profile_enabled) { \
+        ++(counter); \
+        msxbus_profile_poll(); \
+    } \
+} while (0)
+
+
  
 #define PAGE_SIZE (4*1024)
 #define BLOCK_SIZE (4*1024)
@@ -308,6 +385,7 @@ unsigned char GetData(int flag, int rflag, int delay)
 
  int msxread(int slot, unsigned short addr)
  {
+    MSXBUS_PROFILE_COUNT(profile_mem_rd);
 	unsigned char byte;
 	int cs1, cs2, cs12;
 	cs1 = (addr & 0xc000) == 0x4000 ? MSX_CS1: 0;
@@ -322,6 +400,7 @@ unsigned char GetData(int flag, int rflag, int delay)
  
  void msxwrite(int slot, unsigned short addr, unsigned char byte)
  {
+    MSXBUS_PROFILE_COUNT(profile_mem_wr);
 	SetAddress(addr);
 	SetData(MSX_MREQ, (slot == 0 ? MSX_SLTSL1 : MSX_SLTSL3) | MSX_MREQ, 45, byte);
 #ifdef DEBUG  
@@ -332,6 +411,7 @@ unsigned char GetData(int flag, int rflag, int delay)
  
  int msxreadio(unsigned short addr)
  {
+    MSXBUS_PROFILE_COUNT(profile_io_rd);
 	unsigned char byte;
 	SetAddress(addr);
 	byte = GetData(MSX_IORQ, MSX_RD, 45);
@@ -343,6 +423,7 @@ unsigned char GetData(int flag, int rflag, int delay)
  
  void msxwriteio(unsigned short addr, unsigned char byte)
    {
+    MSXBUS_PROFILE_COUNT(profile_io_wr);
 	SetAddress(addr);
 	SetData(MSX_IORQ, MSX_IORQ, 55, byte);
 #ifdef DEBUG      
@@ -353,6 +434,8 @@ unsigned char GetData(int flag, int rflag, int delay)
  
 void checkInt()
 {
+    if (msxbus_profile_enabled)
+        ++profile_int_check;
 	if (!(GPIO & MSX_INT))
 	{
 		boardSetInt(0x10000);
@@ -475,6 +558,7 @@ void clear_io()
 
 void msxinit()
 {
+    msxbus_profile_init();
 	const struct sched_param priority = {1};
 	sched_setscheduler(0, SCHED_FIFO, &priority);  
 //	stick_this_thread_to_core(0);
