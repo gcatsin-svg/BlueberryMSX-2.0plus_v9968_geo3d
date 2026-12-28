@@ -197,10 +197,10 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
  */
 static int r800SlotWaitEnabled = -1;
 
-static inline void delayExternalSlot(R800* r800, UInt16 address)
+static inline int delayExternalSlot(R800* r800, UInt16 address)
 {
     if (r800->cpuMode != CPU_R800) {
-        return;
+        return 0;
     }
 
     if (r800SlotWaitEnabled < 0) {
@@ -210,14 +210,17 @@ static inline void delayExternalSlot(R800* r800, UInt16 address)
 
         if (r800SlotWaitEnabled) {
             fprintf(stderr,
-                    "[R800 SLOT] External slot wait enabled: +3 cycles\n");
+                    "[R800 SLOT] External slot wait enabled: +3 cycles, no page acceleration\n");
         }
     }
 
     if (r800SlotWaitEnabled &&
         slotIsExternalAddress(address)) {
         r800->systemTime += 3 * r800->delay[DLY_MEMOP];
+        return 1;
     }
+
+    return 0;
 }
 
 static UInt8 readMem(R800* r800, UInt16 address) {
@@ -229,8 +232,13 @@ static UInt8 readMem(R800* r800, UInt16 address) {
 
 static UInt8 readOpcode(R800* r800, UInt16 address) {
     delayMemOp(r800);
-    delayExternalSlot(r800, address);
-    if ((address >> 8) ^ r800->cachePage) {
+    int external = delayExternalSlot(r800, address);
+
+    if (external) {
+        r800->cachePage = 0xffff;
+        delayMemPage(r800);
+    }
+    else if ((address >> 8) ^ r800->cachePage) {
         r800->cachePage = address >> 8;
         delayMemPage(r800);
     }
