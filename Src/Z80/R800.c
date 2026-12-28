@@ -136,6 +136,15 @@ static void fd_cb(R800* r800);
 } while (0)
 */
 
+static int r800SlotWaitEnabled = -1;
+
+static inline UInt32 r800VdpInterval(R800* r800)
+{
+    return r800->delay[DLY_S1990VDP] +
+        (r800SlotWaitEnabled == 1 ?
+            5 * r800->delay[DLY_MEMOP] : 0);
+}
+
 #define delayVdpIO(r800, port) do {                                          \
     if ((port & 0xfc) == 0x98) {                                             \
         delayT9769(r800);                                                    \
@@ -143,18 +152,41 @@ static void fd_cb(R800* r800);
     if (r800->cpuMode == CPU_R800) {                                         \
         r800->systemTime = 6 * ((r800->systemTime + 5) / 6);                 \
         if ((port & 0xf8) == 0x98) {                                         \
-            if (r800->systemTime - r800->vdpTime < r800->delay[DLY_S1990VDP])\
-                r800->systemTime = r800->vdpTime + r800->delay[DLY_S1990VDP];\
+            if (r800->systemTime - r800->vdpTime < r800VdpInterval(r800))\
+                r800->systemTime = r800->vdpTime + r800VdpInterval(r800);\
             r800->vdpTime = r800->systemTime;                                \
         }                                                                    \
     }                                                                        \
 } while (0)
 
+
+
+static inline void delayR800PreIo(R800* r800)
+{
+    delayPreIo(r800);
+
+    if (r800->cpuMode == CPU_R800 &&
+        r800SlotWaitEnabled == 1) {
+        r800->systemTime += r800->delay[DLY_MEMOP];
+    }
+}
+
+static inline void delayR800PostIo(R800* r800)
+{
+    delayPostIo(r800);
+
+    if (r800->cpuMode == CPU_R800 &&
+        r800SlotWaitEnabled == 1) {
+        r800->systemTime +=
+            3 * r800->delay[DLY_MEMOP];
+    }
+}
+
 static UInt8 readPort(R800* r800, UInt16 port) {
     UInt8 value;
 
     r800->regs.SH.W = port + 1;
-    delayPreIo(r800);
+    delayR800PreIo(r800);
 
     delayVdpIO(r800, port);
 
@@ -164,14 +196,14 @@ static UInt8 readPort(R800* r800, UInt16 port) {
 	if (addr > 0x4000 && addr < 0xc000)
 		printf ("addr(%04x),readio:%02x,%02x\n", addr, port & 0xff, value);	
 #endif	
-    delayPostIo(r800);
+    delayR800PostIo(r800);
 
     return value;
 }
 
 static void writePort(R800* r800, UInt16 port, UInt8 value) {
     r800->regs.SH.W = port + 1;
-    delayPreIo(r800);
+    delayR800PreIo(r800);
 
     delayVdpIO(r800, port);
 #if 0	
@@ -180,7 +212,7 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
 		printf ("addr(%04x),writeio:%02x,%02x\n", addr, port & 0xff, value);
 #endif	
     r800->writeIoPort(r800->ref, port, value);
-    delayPostIo(r800);
+    delayR800PostIo(r800);
     
 #ifdef ENABLE_WATCHPOINTS
     if (r800->watchpointIoCb != NULL) {
@@ -195,7 +227,7 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
  * Enabled with R800_SLOT_WAIT=1.
  * This changes emulated CPU time, not GPIO timing.
  */
-static int r800SlotWaitEnabled = -1;
+
 
 static inline int getR800SlotWait(R800* r800, UInt16 address)
 {
