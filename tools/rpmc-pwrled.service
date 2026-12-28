@@ -1,0 +1,13 @@
+[Unit]
+Description=RPMC Power LED Control
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rpmc-pwrled on
+ExecStop=/usr/local/sbin/rpmc-pwrled off
+
+[Install]
+WantedBy=multi-user.target

@@ -329,3 +329,33 @@ To (re)verify the 74HC595 bit map, use the standalone sweep program
 | KiCad project | `/home/supervisor/Projects/rpmcv9/` |
 | Upstream slot code | <https://github.com/meesokim/msxslot> |
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+---
+
+## 10. Linux power LED control
+
+The PWR LED can be synchronized with the Linux lifecycle.
+
+- Linux startup: PWR on.
+- BlueberryMSX startup and exit: PWR remains on.
+- Linux shutdown: PWR off.
+- Other front-panel LEDs remain controlled by BlueberryMSX.
+
+### Optional installation
+
+Run from the repository root:
+
+    gcc -O2 -Wall tools/rpmc-pwrled.c -o /tmp/rpmc-pwrled -lbcm2835
+    sudo install -m 755 /tmp/rpmc-pwrled /usr/local/sbin/rpmc-pwrled
+    sudo install -m 644 tools/rpmc-pwrled.service /etc/systemd/system/rpmc-pwrled.service
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now rpmc-pwrled.service
+
+### Manual test
+
+Run only while BlueberryMSX is stopped:
+
+    sudo /usr/local/sbin/rpmc-pwrled off
+    sudo /usr/local/sbin/rpmc-pwrled on
+
+Shutdown ordering with BlueberryMSX still running has not
+yet been verified.
