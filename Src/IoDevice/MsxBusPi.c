@@ -52,6 +52,18 @@ static unsigned long long profile_io_wr;
 static unsigned long long profile_int_check;
 
 static unsigned int profile_tick;
+static int profile_timing_enabled;
+static unsigned int profile_read_tick;
+static unsigned long long profile_read_ns;
+static unsigned long long profile_read_samples;
+
+static inline unsigned long long profile_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL
+         + (unsigned long long)ts.tv_nsec;
+}
 static struct timespec profile_start;
 
 static void msxbus_profile_init(void)
@@ -66,6 +78,14 @@ static void msxbus_profile_init(void)
     profile_io_wr = 0;
     profile_int_check = 0;
     profile_tick = 0;
+    profile_read_tick = 0;
+    profile_read_ns = 0;
+    profile_read_samples = 0;
+
+    const char *timing = getenv("MSXBUS_TIMING");
+    profile_timing_enabled =
+        msxbus_profile_enabled &&
+        timing && timing[0] == '1';
 
     if (msxbus_profile_enabled) {
         clock_gettime(CLOCK_MONOTONIC, &profile_start);
@@ -107,6 +127,19 @@ static inline void msxbus_profile_poll(void)
     profile_io_rd = 0;
     profile_io_wr = 0;
     profile_int_check = 0;
+    if (profile_read_samples) {
+        double avg = (double)profile_read_ns
+                   / profile_read_samples;
+
+        fprintf(stderr,
+            "[MSXBUS TIME] READ_AVG=%.1fns "
+            "SAMPLES=%llu\n",
+            avg,
+            profile_read_samples);
+    }
+
+    profile_read_ns = 0;
+    profile_read_samples = 0;
     profile_start = now;
 }
 
@@ -390,8 +423,20 @@ unsigned char GetData(int flag, int rflag, int delay)
 	int cs1, cs2, cs12;
 	cs1 = (addr & 0xc000) == 0x4000 ? MSX_CS1: 0;
 	cs2 = (addr & 0xc000) == 0x8000 ? MSX_CS2: 0;
-	SetAddress(addr);
+    int sample = profile_timing_enabled &&
+                 ((++profile_read_tick & 4095u) == 0);
+    unsigned long long t0 = 0;
+
+    if (sample)
+        t0 = profile_now_ns();
+
+    SetAddress(addr);
 	byte = GetData((slot == 0 ? MSX_SLTSL1 : MSX_SLTSL3) | MSX_MREQ, MSX_RD | cs1 | cs2, 30);
+    if (sample) {
+        profile_read_ns += profile_now_ns() - t0;
+        ++profile_read_samples;
+    }
+
 #ifdef DEBUG    
 	printf("+%04x:%02xr\n", addr, byte);
 #endif
