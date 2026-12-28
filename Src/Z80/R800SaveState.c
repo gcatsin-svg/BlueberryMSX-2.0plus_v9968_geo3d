@@ -89,7 +89,7 @@ void r800LoadState(R800* r800)
     int i;
     
     r800->systemTime =         saveStateGet(state, "systemTime", 0);
-    r800->systemTime =         saveStateGet(state, "systemTime", 0);
+    r800->instructionBase = 0;
     r800->lastRefreshTime =
         saveStateGet(state, "lastRefreshTime", r800->systemTime);
     r800->vdpTime    =         saveStateGet(state, "vdpTime",    0);
