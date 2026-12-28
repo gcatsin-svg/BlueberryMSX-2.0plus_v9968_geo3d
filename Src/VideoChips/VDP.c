@@ -2367,7 +2367,8 @@ static void saveState(VDP* vdp)
     saveStateSet(state, "paletteExtRedLatch",  vdp->paletteExtRedLatch);
     saveStateSetBuffer(state, "paletteExtReg", vdp->paletteExtReg, sizeof(vdp->paletteExtReg));
 
-    saveStateSetBuffer(state, "vram", vdp->vram, VRAM_SIZE);
+    saveStateSetBuffer(state, "vram", vdp->vram,
+                       vdpIsV9968(vdp) ? 16 * VRAM_SIZE : VRAM_SIZE);
 
     saveStateClose(state);
 
@@ -2501,11 +2502,25 @@ static void loadState(VDP* vdp)
         }
     }
 
-    saveStateGetBuffer(state, "vram", vdp->vram, VRAM_SIZE);
+    /* Older V9968 states contain only the first 256kB. */
+    if (vdpIsV9968(vdp)) {
+        memset(vdp->vram, 0, 16 * VRAM_SIZE);
+    }
+
+    saveStateGetBuffer(state, "vram", vdp->vram,
+                       vdpIsV9968(vdp) ? 16 * VRAM_SIZE : VRAM_SIZE);
 
     saveStateClose(state);
 
     vdpCmdLoadState(vdp->cmdEngine);
+
+    /* Restore the command engine bank selection from R#30. */
+    if (vdpIsV9968(vdp)) {
+        UInt8 banks = vdp->vdpRegs[30];
+        vdpCmdSetBanks(vdp->cmdEngine,
+                       banks & 0x0f,
+                       (banks >> 4) & 0x0f);
+    }
 
     vdp->vramPtr = vdp->vram + vdp->vramOffsets[(vdp->vdpRegs[0x2d] >> 6) & 1];
     vdpUpdateVramMode(vdp);
