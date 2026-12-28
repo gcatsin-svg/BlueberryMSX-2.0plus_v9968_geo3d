@@ -36,7 +36,7 @@ void gpioInit()
 }
 void gpioShutdown()
 {
-    ledBitMap = 0;
+    ledBitMap = POWER;
     gpioShiftLeds();
 }
 void gpioUpdateLeds()
