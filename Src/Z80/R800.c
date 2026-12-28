@@ -5493,7 +5493,10 @@ static void ldi(R800* r800) {
 static void ldir(R800* r800) { 
     ldi(r800);
     if (r800->regs.BC.W != 0) {
-        delayBlock(r800); 
+        if (r800->cpuMode != CPU_R800 ||
+            r800SlotWaitEnabled != 1) {
+            delayBlock(r800);
+        } 
         r800->regs.PC.W -= 2; 
         r800->instCnt--;
     }
@@ -5513,7 +5516,10 @@ static void ldd(R800* r800) {
 static void lddr(R800* r800) { 
     ldd(r800);
     if (r800->regs.BC.W != 0) {
-        delayBlock(r800); 
+        if (r800->cpuMode != CPU_R800 ||
+            r800SlotWaitEnabled != 1) {
+            delayBlock(r800);
+        } 
         r800->regs.PC.W -= 2; 
         r800->instCnt--;
     }
