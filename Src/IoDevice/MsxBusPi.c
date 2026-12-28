@@ -601,6 +601,57 @@ void clear_io()
 //	spi_clear();
 }
 
+
+static void msxbus_benchmark(void)
+{
+    const char *env = getenv("MSXBUS_BENCH");
+    if (!env || env[0] != '1')
+        return;
+
+    const int count = 100000;
+    unsigned long long t0;
+    const int delays[] = {2, 10, 30, 60};
+
+    fprintf(stderr, "[MSXBUS BENCH] START\n");
+
+    for (int i = 0; i < 1000; ++i)
+        GPIO_SET = 0;
+
+    t0 = profile_now_ns();
+    for (int i = 0; i < count; ++i)
+        __asm__ __volatile__("" ::: "memory");
+    fprintf(stderr, "[MSXBUS BENCH] EMPTY_LOOP=%.2fns\n",
+        (double)(profile_now_ns() - t0) / count);
+
+    t0 = profile_now_ns();
+    for (int i = 0; i < count; ++i)
+        GPIO_SET = 0;
+    fprintf(stderr, "[MSXBUS BENCH] GPIO_WRITE=%.2fns\n",
+        (double)(profile_now_ns() - t0) / count);
+
+    for (int k = 0; k < 4; ++k) {
+        t0 = profile_now_ns();
+        for (int i = 0; i < count; ++i)
+            SetDelay(delays[k]);
+        fprintf(stderr, "[MSXBUS BENCH] SetDelay(%d)=%.2fns\n",
+            delays[k],
+            (double)(profile_now_ns() - t0) / count);
+    }
+
+    t0 = profile_now_ns();
+    for (int i = 0; i < count; ++i) {
+        for (int n = 0; n < 30; ++n)
+            GPIO_SET = 0;
+        SetDelay(10);
+        SetDelay(2);
+        SetDelay(30);
+    }
+
+    fprintf(stderr, "[MSXBUS BENCH] TOTAL_FIXED_DELAY=%.2fns\n",
+        (double)(profile_now_ns() - t0) / count);
+    fprintf(stderr, "[MSXBUS BENCH] END\n");
+}
+
 void msxinit()
 {
     msxbus_profile_init();
@@ -612,6 +663,7 @@ void msxinit()
         printf("GPIO init error\n");
         exit(0);
     }
+    msxbus_benchmark();
     frontled(0x0);
 	printf("MSX BUS initialized\n");
 }
