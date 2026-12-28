@@ -89,21 +89,18 @@ static void fd_cb(R800* r800);
 #define DLY_LDSPHL    30
 #define DLY_BITIX     31
 
-static int r800SlotPhaseEnabled = -1;
-static int r800SlotWaitEnabled = -1;
+static int r800SlotWaitEnabled = 1;
 
 #define delayMem(r800) do { \
     r800->systemTime += r800->delay[DLY_MEM]; \
-    if (r800SlotPhaseEnabled == 1 && \
-        r800SlotWaitEnabled == 1 && \
+    if (r800SlotWaitEnabled == 1 && \
         r800->cpuMode == CPU_R800) { \
         r800->instructionBase += r800->delay[DLY_MEM]; \
     } \
 } while (0)
 #define delayMemOp(r800) do { \
     r800->systemTime += r800->delay[DLY_MEMOP]; \
-    if (r800SlotPhaseEnabled == 1 && \
-        r800SlotWaitEnabled == 1 && \
+    if (r800SlotWaitEnabled == 1 && \
         r800->cpuMode == CPU_R800) { \
         r800->instructionBase += r800->delay[DLY_MEMOP]; \
     } \
@@ -154,21 +151,10 @@ static int r800SlotWaitEnabled = -1;
 */
 
 
-/* Experimental instruction-relative memory bus phase. */
+/* Instruction-relative memory bus timing. */
 
 static inline void r800BeginInstruction(R800* r800)
 {
-    if (r800SlotPhaseEnabled < 0) {
-        const char* env = getenv("R800_SLOT_PHASE");
-        r800SlotPhaseEnabled =
-            env != NULL && strcmp(env, "1") == 0;
-
-        if (r800SlotPhaseEnabled) {
-            fprintf(stderr,
-                    "[R800 SLOT] Experimental instruction phase enabled\n");
-        }
-    }
-
     r800->instructionBase = 0;
 }
 
@@ -258,8 +244,8 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
 }
 
 /*
- * Experimental R800 external slot timing.
- * Enabled with R800_SLOT_WAIT=1.
+ * R800 memory slot timing.
+ * Enabled by default. Set R800_SLOT_WAIT=0 for legacy timing.
  * This changes emulated CPU time, not GPIO timing.
  */
 
@@ -270,16 +256,6 @@ static inline int getR800SlotWait(R800* r800, UInt16 address)
         return 0;
     }
 
-    if (r800SlotWaitEnabled < 0) {
-        const char* env = getenv("R800_SLOT_WAIT");
-        r800SlotWaitEnabled = env != NULL &&
-                              strcmp(env, "1") == 0;
-
-        if (r800SlotWaitEnabled) {
-            fprintf(stderr,
-                    "[R800 SLOT] Memory timing enabled: RAM=0, ROM=1, external=3+sync\n");
-        }
-    }
 
     return r800SlotWaitEnabled ?
            slotGetR800Wait(address) : 0;
@@ -289,11 +265,8 @@ static inline void delayR800Slot(R800* r800, int wait)
 {
     if (wait == 3) {
         /* Synchronize with the 3.58 MHz external bus. */
-        UInt32 phaseTime = r800->systemTime;
-
-        if (r800SlotPhaseEnabled == 1) {
-            phaseTime -= r800->instructionBase;
-        }
+        UInt32 phaseTime =
+            r800->systemTime - r800->instructionBase;
 
         UInt32 phase = phaseTime % 6u;
 
@@ -6148,6 +6121,10 @@ R800* r800Create(UInt32 cpuFlags,
                  void* ref)
 {
     R800* r800 = calloc(1, sizeof(R800));
+    const char* timingEnv = getenv("R800_SLOT_WAIT");
+
+    r800SlotWaitEnabled =
+        timingEnv == NULL || strcmp(timingEnv, "0") != 0;
     
     r800->cpuFlags    = cpuFlags;
 
@@ -6362,7 +6339,6 @@ static inline void r800Refresh(R800* r800)
     }
 
     /* Also initializes the experimental timing option. */
-    getR800SlotWait(r800, r800->regs.PC.W);
 
     if (!r800SlotWaitEnabled) {
         return;
