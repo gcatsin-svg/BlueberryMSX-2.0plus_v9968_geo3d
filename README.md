@@ -8,12 +8,87 @@ This fork adds the following features to the original BlueberryMSX 2.0 Plus.
 
 このForkでは、オリジナルに以下の機能を追加しています。
 
-- **V9968 VDP support / V9968対応** - Experimental V9968 emulation with 256 KB VRAM support.
+- **V9968 VDP support / V9968対応** - Experimental V9968 emulation with up to 4 MB VRAM support.
 - **Sprite Mode 3 / スプライトモード3** - Extended sprite rendering support.
 - **Geo3D support / Geo3D対応** - Experimental Geo3D graphics support.
 - **ASCII16-X mapper / ASCII16-X対応** - Up to 8 MB ROMs, AMD flash programming support, and address mirroring.
 
+- **R800 timing improvements / R800タイミング精度向上** - Slot-dependent memory timing, external bus synchronization, memory refresh, block transfer and I/O timing corrections.
+- **MSX bus profiling / MSXバス性能測定** - Optional access counters, read latency profiling and GPIO delay benchmarks.
+- **V9968 save-state support / V9968セーブステート対応** - Full 4 MB VRAM preservation and command bank restoration.
+
 追加機能は開発中です。基本的な使い方は従来と同じです。
+
+## R800 Timing / R800タイミング
+
+Improved R800 timing is enabled by default on MSXturboR machines.
+
+The timing model includes:
+
+- External slot wait cycles and synchronization with the 3.58 MHz MSX bus.
+- Slot-dependent memory access timing and 256-byte page acceleration.
+- Internal ROM, RAM and DRAM mode timing.
+- R800 memory refresh timing.
+- LDIR/LDDR repeat timing.
+- I/O timing and the 62-cycle VDP access interval.
+
+The improvements also reduce excessive physical cartridge bus access
+on Raspberry Pi systems using the RPMC slot board.
+
+MSXturboRのR800タイミング補正は標準で有効です。
+外部スロットのWAIT、バス同期、内蔵ROM・RAM・DRAMモード、
+メモリリフレッシュ、ブロック転送、I/OおよびVDPアクセスの
+タイミングを補正しています。
+
+RPMCを使用した物理カートリッジ動作時の過剰なGPIOアクセスも
+軽減されます。
+
+The timing model was checked against the openMSX R800 timing test ROMs
+and their published hardware measurements. Complete cycle accuracy,
+including interrupt response timing, is not guaranteed.
+
+openMSXのR800タイミングテストROMおよび公開実測値を用いて
+検証しています。ただし、割り込み応答などを含めた完全な
+サイクル精度を保証するものではありません。
+
+To restore the legacy timing / 従来のタイミングに戻す場合:
+
+    R800_SLOT_WAIT=0 ./bluemsx-pi
+
+## MSX Bus Diagnostics / MSXバス性能測定
+
+Optional environment variables / 性能測定用環境変数:
+
+| Variable | Description / 説明 |
+| --- | --- |
+| `MSXBUS_PROFILE=1` | Bus access rate counters / バスアクセス回数の測定 |
+| `MSXBUS_TIMING=1` | Sampled memory read latency / メモリ読み出し時間の測定 |
+| `MSXBUS_BENCH=1` | GPIO fixed-delay benchmark at initialization / 初期化時のGPIO待ち時間測定 |
+
+Example / 使用例:
+
+    MSXBUS_PROFILE=1 MSXBUS_TIMING=1 ./bluemsx.sh
+
+These diagnostic options are disabled by default.
+
+性能測定機能は標準では無効です。
+測定処理自体のオーバーヘッドがあるため、通常使用時は無効を推奨します。
+
+## V9968 Save States / V9968セーブステート
+
+Save states now preserve all 4 MB of V9968 VRAM and restore the
+command engine source and destination banks from register R#30.
+
+Older V9968 save states containing only 256 KB of VRAM can still
+be loaded, but previously unsaved VRAM data cannot be recovered.
+The missing VRAM area is initialized to zero.
+
+V9968のセーブステートは4MBのVRAM全領域を保存・復元し、
+R#30からVDPコマンドの転送元・転送先バンクを再構築します。
+
+旧形式のセーブステートも読み込み可能ですが、保存されて
+いなかった拡張VRAMのデータは復元できません。
+不足領域はゼロクリアされます。
 
 ## Acknowledgements / 謝辞
 
@@ -26,6 +101,15 @@ by [@Hesoten](https://github.com/Hesoten).
 をベースにしています。
 
 Special thanks to @Hesoten and the original V9968 and Geo3D developers.
+
+Thanks to the [openMSX](https://github.com/openMSX/openMSX)
+developers for their R800 timing research, hardware measurements
+and test ROMs.
+
+- [R800 timing documentation](https://github.com/openMSX/openMSX/tree/master/doc/internal/r800-timing)
+
+R800タイミングの調査・実測資料・テストROMを公開されている
+openMSX開発者の皆様にも感謝します。
 
 ---
 
