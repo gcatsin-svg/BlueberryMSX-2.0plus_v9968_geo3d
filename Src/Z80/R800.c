@@ -5953,6 +5953,8 @@ static void r800InitTables() {
 static void r800SwitchCpu(R800* r800) {
     int freqAdjust;
 
+    r800->lastRefreshTime = r800->systemTime;
+
     switch (r800->oldCpuMode) {
     case CPU_Z80:
         r800->regBanks[0] = r800->regs;
@@ -6266,6 +6268,61 @@ SystemTime r800GetTimeTrace(R800* r800, int offset) {
 #endif
 }
 
+/*
+ * Experimental R800 DRAM refresh timing.
+ * Called at instruction boundaries.
+ */
+static inline void r800Refresh(R800* r800)
+{
+    UInt32 cycle;
+    UInt32 interval;
+    UInt32 elapsed;
+
+    if (r800->cpuMode != CPU_R800) {
+        return;
+    }
+
+    /* Also initializes the experimental timing option. */
+    getR800SlotWait(r800, r800->regs.PC.W);
+
+    if (!r800SlotWaitEnabled) {
+        return;
+    }
+
+    cycle = r800->delay[DLY_MEMOP];
+
+    if (!cycle) {
+        return;
+    }
+
+    interval = 210u * cycle;
+    elapsed = r800->systemTime - r800->lastRefreshTime;
+
+    if (elapsed < interval) {
+        return;
+    }
+
+    /* Preserve periodic refresh phase across instructions. */
+    r800->lastRefreshTime +=
+        (elapsed / interval) * interval;
+
+    if (slotIsExternalAddress(r800->regs.PC.W)) {
+        r800->systemTime += 28u * cycle;
+    }
+    else {
+        UInt32 phase = r800->systemTime % 6u;
+
+        if (phase != 0) {
+            r800->systemTime += 6u - phase;
+        }
+
+        r800->systemTime += 25u * cycle;
+    }
+
+    r800->cachePage = 0xffff;
+    M1_nodelay(r800);
+}
+
 void r800Execute(R800* r800) {
     static SystemTime lastRefreshTime = 0;
     while (!r800->terminate) {
@@ -6328,7 +6385,9 @@ void r800Execute(R800* r800) {
             r800SwitchCpu(r800);
         }
 
-        if (r800->cpuMode == CPU_R800) {
+        r800Refresh(r800);
+        if (r800->cpuMode == CPU_R800 &&
+            !r800SlotWaitEnabled) {
             if (r800->systemTime - lastRefreshTime > 222 * 3) {
                 lastRefreshTime = r800->systemTime;
                 r800->systemTime += 20 * 3;
@@ -6449,7 +6508,9 @@ void r800ExecuteUntil(R800* r800, UInt32 endTime) {
             r800SwitchCpu(r800);
         }
 
-        if (r800->cpuMode == CPU_R800) {
+        r800Refresh(r800);
+        if (r800->cpuMode == CPU_R800 &&
+            !r800SlotWaitEnabled) {
             if (r800->systemTime - lastRefreshTime > 222 * 3) {
                 lastRefreshTime = r800->systemTime;
                 r800->systemTime += 12 * 3;
@@ -6537,7 +6598,9 @@ void r800ExecuteInstruction(R800* r800) {
     UInt16 address;
     int iff1 = 0;
 
-    if (r800->cpuMode == CPU_R800) {
+    r800Refresh(r800);
+    if (r800->cpuMode == CPU_R800 &&
+        !r800SlotWaitEnabled) {
         if (r800->systemTime - lastRefreshTime > 222 * 3) {
             lastRefreshTime = r800->systemTime;
             r800->systemTime += 12 * 3;

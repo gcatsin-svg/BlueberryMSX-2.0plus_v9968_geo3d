@@ -90,6 +90,8 @@ void r800LoadState(R800* r800)
     
     r800->systemTime =         saveStateGet(state, "systemTime", 0);
     r800->systemTime =         saveStateGet(state, "systemTime", 0);
+    r800->lastRefreshTime =
+        saveStateGet(state, "lastRefreshTime", r800->systemTime);
     r800->vdpTime    =         saveStateGet(state, "vdpTime",    0);
     r800->cachePage  = (UInt16)saveStateGet(state, "cachePage",  0);
     r800->dataBus    = (UInt8) saveStateGet(state, "dataBus",    0);
@@ -124,6 +126,7 @@ void r800SaveState(R800* r800)
     int i;
     
     saveStateSet(state, "systemTime", r800->systemTime);
+    saveStateSet(state, "lastRefreshTime", r800->lastRefreshTime);
     saveStateSet(state, "vdpTime",    r800->vdpTime);
     saveStateSet(state, "cachePage",  r800->cachePage);
     saveStateSet(state, "dataBus",    r800->dataBus);
