@@ -87,6 +87,12 @@ void slotSetRamSlot(int slot, int psl)
     slotMapRamPage(psl, ssl, 2 * slot + 1);
 }
 
+int slotIsExternalAddress(UInt16 address)
+{
+    int psl = pslot[address >> 14].state;
+    return psl == 1 || psl == 2;
+}
+
 int slotGetRamSlot(int page)
 {
     int i;

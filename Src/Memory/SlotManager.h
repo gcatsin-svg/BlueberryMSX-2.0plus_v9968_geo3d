@@ -59,6 +59,7 @@ void slotUnregisterWrite0();
 
 void slotSetRamSlot(int slot, int psl);
 int slotGetRamSlot(int page);
+int slotIsExternalAddress(UInt16 address);
 void slotMapRamPage(int slot, int sslot, int page);
 
 void slotMapPage(int slot, int sslot, int page, UInt8* pageData, 

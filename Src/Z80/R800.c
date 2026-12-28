@@ -31,6 +31,7 @@
 */
 
 #include "R800.h"
+#include "SlotManager.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -189,14 +190,46 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
 
 }
 
+/*
+ * Experimental R800 external slot timing.
+ * Enabled with R800_SLOT_WAIT=1.
+ * This changes emulated CPU time, not GPIO timing.
+ */
+static int r800SlotWaitEnabled = -1;
+
+static inline void delayExternalSlot(R800* r800, UInt16 address)
+{
+    if (r800->cpuMode != CPU_R800) {
+        return;
+    }
+
+    if (r800SlotWaitEnabled < 0) {
+        const char* env = getenv("R800_SLOT_WAIT");
+        r800SlotWaitEnabled = env != NULL &&
+                              strcmp(env, "1") == 0;
+
+        if (r800SlotWaitEnabled) {
+            fprintf(stderr,
+                    "[R800 SLOT] External slot wait enabled: +3 cycles\n");
+        }
+    }
+
+    if (r800SlotWaitEnabled &&
+        slotIsExternalAddress(address)) {
+        r800->systemTime += 3 * r800->delay[DLY_MEMOP];
+    }
+}
+
 static UInt8 readMem(R800* r800, UInt16 address) {
     delayMem(r800);
+    delayExternalSlot(r800, address);
     r800->cachePage = 0xffff;
     return r800->readMemory(r800->ref, address);
 }
 
 static UInt8 readOpcode(R800* r800, UInt16 address) {
     delayMemOp(r800);
+    delayExternalSlot(r800, address);
     if ((address >> 8) ^ r800->cachePage) {
         r800->cachePage = address >> 8;
         delayMemPage(r800);
@@ -206,6 +239,7 @@ static UInt8 readOpcode(R800* r800, UInt16 address) {
 
 static void writeMem(R800* r800, UInt16 address, UInt8 value) {
     delayMem(r800);
+    delayExternalSlot(r800, address);
     r800->cachePage = 0xffff;
     r800->writeMemory(r800->ref, address, value);
 
