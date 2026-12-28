@@ -89,8 +89,11 @@ static void fd_cb(R800* r800);
 #define DLY_LDSPHL    30
 #define DLY_BITIX     31
 
-#define delayMem(r800)      { r800->systemTime += r800->delay[DLY_MEM];      }
-#define delayMemOp(r800)    { r800->systemTime += r800->delay[DLY_MEMOP];    }
+static int r800SlotPhaseEnabled = -1;
+static UInt32 r800InstructionBase = 0;
+
+#define delayMem(r800) do { r800->systemTime += r800->delay[DLY_MEM]; r800InstructionBase += r800->delay[DLY_MEM]; } while (0)
+#define delayMemOp(r800) do { r800->systemTime += r800->delay[DLY_MEMOP]; r800InstructionBase += r800->delay[DLY_MEMOP]; } while (0)
 #define delayMemPage(r800)  { r800->systemTime += r800->delay[DLY_MEMPAGE];  }
 #define delayPreIo(r800)    { r800->systemTime += r800->delay[DLY_PREIO];    }
 #define delayPostIo(r800)   { r800->systemTime += r800->delay[DLY_POSTIO];   }
@@ -137,6 +140,25 @@ static void fd_cb(R800* r800);
 */
 
 static int r800SlotWaitEnabled = -1;
+
+/* Experimental instruction-relative memory bus phase. */
+
+static inline void r800BeginInstruction(R800* r800)
+{
+    if (r800SlotPhaseEnabled < 0) {
+        const char* env = getenv("R800_SLOT_PHASE");
+        r800SlotPhaseEnabled =
+            env != NULL && strcmp(env, "1") == 0;
+
+        if (r800SlotPhaseEnabled) {
+            fprintf(stderr,
+                    "[R800 SLOT] Experimental instruction phase enabled\n");
+        }
+    }
+
+    r800InstructionBase = 0;
+}
+
 
 static inline UInt32 r800VdpInterval(R800* r800)
 {
@@ -254,7 +276,13 @@ static inline void delayR800Slot(R800* r800, int wait)
 {
     if (wait == 3) {
         /* Synchronize with the 3.58 MHz external bus. */
-        UInt32 phase = r800->systemTime % 6u;
+        UInt32 phaseTime = r800->systemTime;
+
+        if (r800SlotPhaseEnabled == 1) {
+            phaseTime -= r800InstructionBase;
+        }
+
+        UInt32 phase = phaseTime % 6u;
 
         if (phase != 0) {
             r800->systemTime += 6u - phase;
@@ -6445,6 +6473,7 @@ void r800Execute(R800* r800) {
         }
 #endif
 
+        r800BeginInstruction(r800);
         executeInstruction(r800, readOpcode(r800, r800->regs.PC.W++));
 
         if (r800->regs.halt) {
@@ -6565,6 +6594,7 @@ void r800ExecuteUntil(R800* r800, UInt32 endTime) {
         }
 #endif
 
+        r800BeginInstruction(r800);
         executeInstruction(r800, readOpcode(r800, r800->regs.PC.W++));
 
         if (!r800->regs.halt) { 
@@ -6655,6 +6685,7 @@ void r800ExecuteInstruction(R800* r800) {
     }
 #endif
 
+    r800BeginInstruction(r800);
     executeInstruction(r800, readOpcode(r800, r800->regs.PC.W++));
 
     if (!r800->regs.halt) { 
