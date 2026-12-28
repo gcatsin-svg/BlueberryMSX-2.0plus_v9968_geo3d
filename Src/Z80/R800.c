@@ -6526,6 +6526,9 @@ void r800Execute(R800* r800) {
 			continue;
         }
 
+        /* Start a new timing context for interrupt acceptance. */
+        r800->instructionBase = 0;
+
         /* If it is NMI... */
 
         if (r800->nmiEdge) {
@@ -6624,6 +6627,9 @@ void r800ExecuteUntil(R800* r800, UInt32 endTime) {
             r800->regs.halt = 0; 
         }
 
+        /* Start a new timing context for interrupt acceptance. */
+        r800->instructionBase = 0;
+
         /* If it is NMI... */
         if (r800->nmiEdge) {
             r800->nmiEdge = 0;
@@ -6714,6 +6720,9 @@ void r800ExecuteInstruction(R800* r800) {
         r800->regs.PC.W++;
         r800->regs.halt = 0; 
     }
+
+    /* Start a new timing context for interrupt acceptance. */
+    r800->instructionBase = 0;
 
     /* If it is NMI... */
     if (r800->nmiEdge) {
