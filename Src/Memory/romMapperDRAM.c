@@ -63,9 +63,18 @@ void panasonicDramUnregister(int sramHandle)
     }
 }
 
+static int panasonicDramMode = 0;
+
+int panasonicDramGetMode(void)
+{
+    return panasonicDramMode;
+}
+
 void panasonicDramUpdate(int mode)
 {
     int i;
+
+    panasonicDramMode = mode != 0;
     for (i = 0; i < 8; i++) {
         if (DramCallbacks[i].callback != NULL) {
             DramCallbacks[i].callback(DramCallbacks[i].ref, mode);

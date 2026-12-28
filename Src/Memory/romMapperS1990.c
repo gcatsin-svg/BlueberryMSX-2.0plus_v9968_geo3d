@@ -64,6 +64,8 @@ static void loadState(RomMapperS1990* rm)
     rm->cpuStatus      = (UInt8)saveStateGet(state, "cpuStatus",       0);
 
     saveStateClose(state);
+
+    panasonicDramUpdate((rm->cpuStatus & 0x40) ? 0 : 1);
 }
 
 static void destroy(RomMapperS1990* rm)

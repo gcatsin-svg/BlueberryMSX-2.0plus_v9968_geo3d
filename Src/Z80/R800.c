@@ -197,7 +197,7 @@ static void writePort(R800* r800, UInt16 port, UInt8 value) {
  */
 static int r800SlotWaitEnabled = -1;
 
-static inline int isR800ExternalSlot(R800* r800, UInt16 address)
+static inline int getR800SlotWait(R800* r800, UInt16 address)
 {
     if (r800->cpuMode != CPU_R800) {
         return 0;
@@ -210,31 +210,33 @@ static inline int isR800ExternalSlot(R800* r800, UInt16 address)
 
         if (r800SlotWaitEnabled) {
             fprintf(stderr,
-                    "[R800 SLOT] External slot wait enabled: +3 cycles, no page acceleration, bus sync\n");
+                    "[R800 SLOT] Memory timing enabled: RAM=0, ROM=1, external=3+sync\n");
         }
     }
 
-    return r800SlotWaitEnabled &&
-           slotIsExternalAddress(address);
+    return r800SlotWaitEnabled ?
+           slotGetR800Wait(address) : 0;
 }
 
-static inline void delayExternalSlot(R800* r800)
+static inline void delayR800Slot(R800* r800, int wait)
 {
-    /* Synchronize with the 3.58 MHz external bus. */
-    UInt32 phase = r800->systemTime % 6u;
+    if (wait == 3) {
+        /* Synchronize with the 3.58 MHz external bus. */
+        UInt32 phase = r800->systemTime % 6u;
 
-    if (phase != 0) {
-        r800->systemTime += 6u - phase;
+        if (phase != 0) {
+            r800->systemTime += 6u - phase;
+        }
     }
 
-    /* External slot access penalty. */
-    r800->systemTime += 3 * r800->delay[DLY_MEMOP];
+    r800->systemTime += wait * r800->delay[DLY_MEMOP];
 }
 
 static UInt8 readMem(R800* r800, UInt16 address) {
     delayMem(r800);
-    if (isR800ExternalSlot(r800, address)) {
-        delayExternalSlot(r800);
+    int wait = getR800SlotWait(r800, address);
+    if (wait) {
+        delayR800Slot(r800, wait);
     }
     r800->cachePage = 0xffff;
     return r800->readMemory(r800->ref, address);
@@ -242,12 +244,12 @@ static UInt8 readMem(R800* r800, UInt16 address) {
 
 static UInt8 readOpcode(R800* r800, UInt16 address) {
     delayMemOp(r800);
-    int external = isR800ExternalSlot(r800, address);
+    int wait = getR800SlotWait(r800, address);
 
-    if (external) {
+    if (wait) {
         r800->cachePage = 0xffff;
         delayMemPage(r800);
-        delayExternalSlot(r800);
+        delayR800Slot(r800, wait);
     }
     else if ((address >> 8) ^ r800->cachePage) {
         r800->cachePage = address >> 8;
@@ -258,8 +260,9 @@ static UInt8 readOpcode(R800* r800, UInt16 address) {
 
 static void writeMem(R800* r800, UInt16 address, UInt8 value) {
     delayMem(r800);
-    if (isR800ExternalSlot(r800, address)) {
-        delayExternalSlot(r800);
+    int wait = getR800SlotWait(r800, address);
+    if (wait) {
+        delayR800Slot(r800, wait);
     }
     r800->cachePage = 0xffff;
     r800->writeMemory(r800->ref, address, value);

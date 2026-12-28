@@ -26,6 +26,7 @@
 ******************************************************************************
 */
 #include "SlotManager.h"
+#include "romMapperDRAM.h"
 #include "SaveState.h"
 #include "Led.h"
 #include "IoPort.h"
@@ -91,6 +92,37 @@ int slotIsExternalAddress(UInt16 address)
 {
     int psl = pslot[address >> 14].state;
     return psl == 1 || psl == 2;
+}
+
+int slotGetR800Wait(UInt16 address)
+{
+    int page = address >> 14;
+    int psl = pslot[page].state;
+    int ssl;
+
+    /* External cartridge slots. */
+    if (psl == 1 || psl == 2) {
+        return 3;
+    }
+
+    ssl = pslot[psl].subslotted ?
+          pslot[page].substate : 0;
+
+    /* Internal mapper RAM. */
+    if (psl == 3 && ssl == 0) {
+        return 0;
+    }
+
+    /* BIOS and SUB-ROM mapped to DRAM. */
+    if (page < 2 && panasonicDramGetMode()) {
+        if ((psl == 0 && ssl == 0) ||
+            (psl == 3 && ssl == 1)) {
+            return 0;
+        }
+    }
+
+    /* Internal ROM. */
+    return 1;
 }
 
 int slotGetRamSlot(int page)

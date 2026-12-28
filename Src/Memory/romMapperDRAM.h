@@ -36,6 +36,7 @@ int romMapperDramCreate(const char* filename, UInt8* romData,
 typedef void (*PanasonicDramCallback)(void*, int);
 
 void panasonicDramUpdate(int mode);
+int panasonicDramGetMode(void);
 int  panasonicDramRegister(PanasonicDramCallback callback, void* ref);
 void panasonicDramUnregister(int handle);
 
