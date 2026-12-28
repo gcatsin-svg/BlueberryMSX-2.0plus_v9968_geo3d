@@ -239,6 +239,7 @@ typedef void  (*R800TimerCb)(void*);
 typedef struct
 {
     SystemTime    lastRefreshTime;
+    UInt32        instructionBase; /* Static memory cycles in current instruction */
     SystemTime    systemTime;       /* Current system time             */
     UInt32        vdpTime;          /* Time of last access to MSX vdp  */
     UInt16        cachePage;        /* Current page in cache           */

@@ -90,10 +90,24 @@ static void fd_cb(R800* r800);
 #define DLY_BITIX     31
 
 static int r800SlotPhaseEnabled = -1;
-static UInt32 r800InstructionBase = 0;
+static int r800SlotWaitEnabled = -1;
 
-#define delayMem(r800) do { r800->systemTime += r800->delay[DLY_MEM]; r800InstructionBase += r800->delay[DLY_MEM]; } while (0)
-#define delayMemOp(r800) do { r800->systemTime += r800->delay[DLY_MEMOP]; r800InstructionBase += r800->delay[DLY_MEMOP]; } while (0)
+#define delayMem(r800) do { \
+    r800->systemTime += r800->delay[DLY_MEM]; \
+    if (r800SlotPhaseEnabled == 1 && \
+        r800SlotWaitEnabled == 1 && \
+        r800->cpuMode == CPU_R800) { \
+        r800->instructionBase += r800->delay[DLY_MEM]; \
+    } \
+} while (0)
+#define delayMemOp(r800) do { \
+    r800->systemTime += r800->delay[DLY_MEMOP]; \
+    if (r800SlotPhaseEnabled == 1 && \
+        r800SlotWaitEnabled == 1 && \
+        r800->cpuMode == CPU_R800) { \
+        r800->instructionBase += r800->delay[DLY_MEMOP]; \
+    } \
+} while (0)
 #define delayMemPage(r800)  { r800->systemTime += r800->delay[DLY_MEMPAGE];  }
 #define delayPreIo(r800)    { r800->systemTime += r800->delay[DLY_PREIO];    }
 #define delayPostIo(r800)   { r800->systemTime += r800->delay[DLY_POSTIO];   }
@@ -139,7 +153,6 @@ static UInt32 r800InstructionBase = 0;
 } while (0)
 */
 
-static int r800SlotWaitEnabled = -1;
 
 /* Experimental instruction-relative memory bus phase. */
 
@@ -156,7 +169,7 @@ static inline void r800BeginInstruction(R800* r800)
         }
     }
 
-    r800InstructionBase = 0;
+    r800->instructionBase = 0;
 }
 
 
@@ -279,7 +292,7 @@ static inline void delayR800Slot(R800* r800, int wait)
         UInt32 phaseTime = r800->systemTime;
 
         if (r800SlotPhaseEnabled == 1) {
-            phaseTime -= r800InstructionBase;
+            phaseTime -= r800->instructionBase;
         }
 
         UInt32 phase = phaseTime % 6u;
