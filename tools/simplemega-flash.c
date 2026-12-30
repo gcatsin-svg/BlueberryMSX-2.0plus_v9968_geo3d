@@ -1,0 +1,897 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+#define VERSION "0.06"
+#define BANK_SIZE 8192
+#define BANK_COUNT 64
+#define FLASH_SIZE (BANK_SIZE * BANK_COUNT)
+
+extern int setup_io(void);
+extern void clear_io(void);
+extern int msxread(int slot, unsigned short addr);
+extern void msxwrite(int slot, unsigned short addr,
+                     unsigned char value);
+
+static int slot = 0;
+
+void boardSetInt(unsigned int value)
+{
+    (void)value;
+}
+
+static void wr(uint16_t addr, uint8_t value)
+{
+    msxwrite(slot, addr, value);
+}
+
+static uint8_t rd(uint16_t addr)
+{
+    return msxread(slot, addr) & 0xff;
+}
+
+static void select_bank(unsigned int bank)
+{
+    wr(0x7800, bank & 0x3f);
+}
+
+static void reset_banks(void)
+{
+    wr(0x6000, 0);
+    wr(0x6800, 1);
+    wr(0x7000, 2);
+    wr(0x7800, 3);
+}
+
+static void flash_unlock(void)
+{
+    wr(0x3555, 0xaa);
+    wr(0x2aaa, 0x55);
+}
+
+static void flash_reset(void)
+{
+    flash_unlock();
+    wr(0x3555, 0xf0);
+}
+
+static void flash_autoselect(void)
+{
+    flash_unlock();
+    wr(0x3555, 0x90);
+}
+
+static void print_bytes(uint16_t addr, unsigned int size)
+{
+    for (unsigned int i = 0; i < size; i++) {
+        if ((i & 15) == 0)
+            printf("\n%04X: ", addr + i);
+
+        printf("%02X ", rd(addr + i));
+    }
+    printf("\n");
+}
+
+static int flash_probe(void)
+{
+    uint8_t before[32];
+    uint8_t maker, device;
+    int restored = 1;
+
+    reset_banks();
+    flash_reset();
+
+    printf("\n[ROM BEFORE]\n");
+
+    for (unsigned int i = 0; i < sizeof(before); i++)
+        before[i] = rd(0x4000 + i);
+
+    print_bytes(0x4000, 32);
+
+    flash_autoselect();
+
+    maker = rd(0x4000);
+    device = rd(0x4001);
+
+    printf("\n[AUTOSELECT]\n");
+    printf("Manufacturer ID : %02X\n", maker);
+    printf("Device ID       : %02X\n", device);
+
+    flash_reset();
+
+    printf("\n[ROM AFTER RESET]\n");
+    print_bytes(0x4000, 32);
+
+    for (unsigned int i = 0; i < sizeof(before); i++) {
+        if (before[i] != rd(0x4000 + i))
+            restored = 0;
+    }
+
+    printf("ROM mode restored: %s\n",
+           restored ? "OK" : "FAILED");
+
+    if (maker != 0xbf || device != 0xb7) {
+        fprintf(stderr, "ABORT: unexpected Flash ID\n");
+        return 1;
+    }
+
+    if (!restored)
+        return 1;
+
+    printf("\nSST39SF040A detected\n");
+    printf("Flash capacity: %u bytes\n", FLASH_SIZE);
+    printf("Expected banks: %u x %u bytes\n",
+           BANK_COUNT, BANK_SIZE);
+
+    return 0;
+}
+
+static int flash_bank_test(void)
+{
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[BANK TEST]\n");
+
+    for (unsigned int bank = 0; bank < BANK_COUNT; bank++) {
+        uint32_t hash = 2166136261u;
+        uint8_t header[8];
+
+        select_bank(bank);
+
+        for (unsigned int i = 0; i < BANK_SIZE; i++) {
+            uint8_t value = rd(0xa000 + i);
+
+            if (i < sizeof(header))
+                header[i] = value;
+
+            hash ^= value;
+            hash *= 16777619u;
+        }
+
+        printf("BANK %02X: ", bank);
+
+        for (unsigned int i = 0; i < sizeof(header); i++)
+            printf("%02X ", header[i]);
+
+        printf(" HASH=%08X\n", hash);
+    }
+
+    reset_banks();
+    return 0;
+}
+
+
+static int durable_close(FILE *fp)
+{
+    int result = 0;
+
+    if (fflush(fp) != 0) {
+        perror("fflush");
+        result = -1;
+    }
+
+    if (fsync(fileno(fp)) != 0) {
+        perror("fsync");
+        result = -1;
+    }
+
+    if (fclose(fp) != 0) {
+        perror("fclose");
+        result = -1;
+    }
+
+    return result;
+}
+
+static int flash_dump(const char *filename)
+{
+    uint8_t buffer[BANK_SIZE];
+    int result = 0;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    FILE *fp = fopen(filename, "wbx");
+
+    if (!fp) {
+        perror(filename);
+        return 1;
+    }
+
+    printf("\n[FLASH DUMP]\n");
+
+    for (unsigned int bank = 0; bank < BANK_COUNT; bank++) {
+        select_bank(bank);
+
+        for (unsigned int i = 0; i < BANK_SIZE; i++)
+            buffer[i] = rd(0xa000 + i);
+
+        if (fwrite(buffer, 1, BANK_SIZE, fp) != BANK_SIZE) {
+            perror("fwrite");
+            result = 1;
+            break;
+        }
+
+        printf("\rBANK %02X / 3F", bank);
+        fflush(stdout);
+    }
+
+    printf("\n");
+
+    if (durable_close(fp) != 0) {
+        perror("fclose");
+        result = 1;
+    }
+
+    reset_banks();
+
+    if (result == 0)
+        printf("Dump complete: %s (%u bytes)\n",
+               filename, FLASH_SIZE);
+    else
+        fprintf(stderr, "Dump incomplete\n");
+
+    return result;
+}
+
+
+static int sram_dump(const char *filename)
+{
+    uint8_t buffer[8192];
+    unsigned int ff = 0;
+    unsigned int zero = 0;
+    int result = 0;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    FILE *fp = fopen(filename, "wbx");
+
+    if (!fp) {
+        perror(filename);
+        return 1;
+    }
+
+    printf("\n[SRAM DUMP]\n");
+    printf("Selecting SRAM: 7800H <- 40H\n");
+
+    wr(0x7800, 0x40);
+
+    for (unsigned int i = 0; i < sizeof(buffer); i++) {
+        buffer[i] = rd(0xa000 + i);
+
+        if (buffer[i] == 0xff)
+            ff++;
+
+        if (buffer[i] == 0x00)
+            zero++;
+    }
+
+    /* Disable SRAM before any Flash command. */
+    reset_banks();
+
+    printf("SRAM selection released\n");
+
+    if (fwrite(buffer, 1, sizeof(buffer), fp)
+            != sizeof(buffer)) {
+        perror("fwrite");
+        result = 1;
+    }
+
+    if (durable_close(fp) != 0) {
+        perror("fclose");
+        result = 1;
+    }
+
+    printf("\n[SRAM FIRST 32 BYTES]\n");
+
+    for (unsigned int i = 0; i < 32; i++) {
+        if ((i & 15) == 0)
+            printf("\n%04X: ", 0xa000 + i);
+
+        printf("%02X ", buffer[i]);
+    }
+
+    printf("\n\n");
+    printf("FF bytes: %u\n", ff);
+    printf("00 bytes: %u\n", zero);
+
+    if (result == 0)
+        printf("SRAM dump complete: %s (8192 bytes)\n",
+               filename);
+
+    return result;
+}
+
+
+static int flash_test_program(void)
+{
+    const unsigned int bank = 0x3f;
+    const uint16_t addr = 0xbfff;
+    const uint8_t value = 0xa5;
+    uint8_t actual = 0xff;
+    int result = 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    select_bank(bank);
+
+    printf("\n[ONE BYTE PROGRAM TEST]\n");
+    printf("Flash address: 07FFFFH\n");
+    printf("Bank: %02X\n", bank);
+    printf("MSX address: %04X\n", addr);
+
+    /* Confirm the entire target sector is erased. */
+    for (unsigned int i = 0; i < 4096; i++) {
+        if (rd(0xb000 + i) != 0xff) {
+            fprintf(stderr,
+                    "ABORT: target sector is not empty\n");
+            reset_banks();
+            return 1;
+        }
+    }
+
+    printf("Target sector blank check: OK\n");
+    printf("Before: %02X\n", rd(addr));
+    printf("Programming: %02X\n", value);
+
+    flash_unlock();
+    wr(0x3555, 0xa0);
+    wr(addr, value);
+
+    /* Wait for byte programming to complete. */
+    for (unsigned int i = 0; i < 1000; i++) {
+        actual = rd(addr);
+
+        if (actual == value) {
+            result = 0;
+            break;
+        }
+
+        usleep(100);
+    }
+
+    flash_reset();
+    select_bank(bank);
+
+    actual = rd(addr);
+
+    printf("After: %02X\n", actual);
+
+    if (actual != value)
+        result = 1;
+
+    /* Confirm all other bytes in the sector. */
+    for (unsigned int i = 0; i < 4095; i++) {
+        if (rd(0xb000 + i) != 0xff) {
+            fprintf(stderr,
+                    "Unexpected change at %04X\n",
+                    0xb000 + i);
+            result = 1;
+            break;
+        }
+    }
+
+    reset_banks();
+
+    printf("PROGRAM TEST: %s\n",
+           result == 0 ? "OK" : "FAILED");
+
+    return result;
+}
+
+
+static int flash_test_erase(void)
+{
+    const unsigned int bank = 0x3f;
+    const uint16_t addr = 0xb000;
+    int result = 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    select_bank(bank);
+
+    printf("\n[SECTOR ERASE TEST]\n");
+    printf("Sector: 127\n");
+    printf("Flash address: 07F000H - 07FFFFH\n");
+    printf("Bank: %02X\n", bank);
+    printf("MSX address: B000H - BFFFH\n");
+
+    /* Require exactly the expected test pattern. */
+    for (unsigned int i = 0; i < 4096; i++) {
+        uint8_t expected = (i == 4095) ? 0xa5 : 0xff;
+        uint8_t actual = rd(addr + i);
+
+        if (actual != expected) {
+            fprintf(stderr,
+                    "ABORT: unexpected data at %04X: %02X\n",
+                    addr + i, actual);
+            reset_banks();
+            return 1;
+        }
+    }
+
+    printf("Target sector precheck: OK\n");
+    printf("Before: %02X\n", rd(0xbfff));
+    printf("Erasing sector 127...\n");
+
+    flash_unlock();
+    wr(0x3555, 0x80);
+    flash_unlock();
+    wr(addr, 0x30);
+
+    /* Allow sector erase to complete. */
+    usleep(100000);
+
+    for (unsigned int i = 0; i < 2000; i++) {
+        if (rd(0xbfff) == 0xff) {
+            result = 0;
+            break;
+        }
+
+        usleep(1000);
+    }
+
+    if (result != 0) {
+        fprintf(stderr, "ERASE TIMEOUT\n");
+        return 1;
+    }
+
+    flash_reset();
+    select_bank(bank);
+
+    printf("After: %02X\n", rd(0xbfff));
+
+    unsigned int errors = 0;
+
+    for (unsigned int i = 0; i < 4096; i++) {
+        if (rd(addr + i) != 0xff)
+            errors++;
+    }
+
+    printf("Non-FF bytes: %u\n", errors);
+
+    reset_banks();
+
+    printf("SECTOR ERASE TEST: %s\n",
+           errors == 0 ? "OK" : "FAILED");
+
+    return errors != 0;
+}
+
+
+static uint8_t rom_image[FLASH_SIZE];
+
+static int load_rom_image(const char *filename)
+{
+    FILE *fp = fopen(filename, "rb");
+
+    if (!fp) {
+        perror(filename);
+        return 1;
+    }
+
+    memset(rom_image, 0xff, sizeof(rom_image));
+
+    size_t size = fread(rom_image, 1,
+                        sizeof(rom_image), fp);
+
+    if (ferror(fp)) {
+        perror("fread");
+        fclose(fp);
+        return 1;
+    }
+
+    if (size == 0 || fgetc(fp) != EOF || ferror(fp)) {
+        fprintf(stderr,
+                "Invalid ROM size (1-524288 bytes required)\n");
+        fclose(fp);
+        return 1;
+    }
+
+    fclose(fp);
+
+    printf("\n[ROM IMAGE]\n");
+    printf("File: %s\n", filename);
+    printf("ROM size: %zu bytes\n", size);
+    printf("FF padding: %zu bytes\n",
+           sizeof(rom_image) - size);
+
+    return 0;
+}
+
+static int flash_plan(const char *filename)
+{
+    unsigned int skip = 0;
+    unsigned int program = 0;
+    unsigned int erase = 0;
+    unsigned int changed_total = 0;
+    unsigned int program_total = 0;
+
+    if (load_rom_image(filename) != 0)
+        return 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[FLASH WRITE PLAN]\n");
+
+    for (unsigned int sector = 0;
+         sector < FLASH_SIZE / 4096; sector++) {
+
+        unsigned int bank = sector / 2;
+        unsigned int offset = sector * 4096;
+        uint16_t addr = 0xa000 + (sector % 2) * 4096;
+
+        unsigned int changed = 0;
+        unsigned int non_ff = 0;
+        int need_erase = 0;
+
+        select_bank(bank);
+
+        for (unsigned int i = 0; i < 4096; i++) {
+            uint8_t old = rd(addr + i);
+            uint8_t new = rom_image[offset + i];
+
+            if (new != 0xff)
+                non_ff++;
+
+            if (old != new) {
+                changed++;
+
+                if ((old & new) != new)
+                    need_erase = 1;
+            }
+        }
+
+        changed_total += changed;
+
+        if (changed == 0) {
+            skip++;
+            continue;
+        }
+
+        if (need_erase) {
+            erase++;
+            program_total += non_ff;
+
+            printf("Sector %03u  %06X  ERASE+PROGRAM"
+                   "  changed=%u  program=%u\n",
+                   sector, offset, changed, non_ff);
+        }
+        else {
+            program++;
+            program_total += changed;
+
+            printf("Sector %03u  %06X  PROGRAM"
+                   "  changed=%u\n",
+                   sector, offset, changed);
+        }
+    }
+
+    reset_banks();
+
+    printf("\n[PLAN SUMMARY]\n");
+    printf("Total sectors       : 128\n");
+    printf("Skip sectors        : %u\n", skip);
+    printf("Program sectors     : %u\n", program);
+    printf("Erase sectors       : %u\n", erase);
+    printf("Changed bytes       : %u\n", changed_total);
+    printf("Bytes to program    : %u\n", program_total);
+    printf("PLAN COMPLETE - NO DATA MODIFIED\n");
+
+    return 0;
+}
+
+static int flash_verify(const char *filename)
+{
+    unsigned int errors = 0;
+
+    if (load_rom_image(filename) != 0)
+        return 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[FLASH VERIFY]\n");
+
+    for (unsigned int bank = 0;
+         bank < BANK_COUNT; bank++) {
+
+        select_bank(bank);
+
+        for (unsigned int i = 0; i < BANK_SIZE; i++) {
+            unsigned int offset = bank * BANK_SIZE + i;
+            uint8_t actual = rd(0xa000 + i);
+            uint8_t expected = rom_image[offset];
+
+            if (actual != expected) {
+                if (errors < 32) {
+                    printf("%06X: expected=%02X"
+                           " actual=%02X\n",
+                           offset, expected, actual);
+                }
+
+                errors++;
+            }
+        }
+    }
+
+    reset_banks();
+
+    printf("Verified bytes: %u\n", FLASH_SIZE);
+    printf("Mismatch bytes: %u\n", errors);
+    printf("VERIFY: %s\n",
+           errors == 0 ? "OK" : "FAILED");
+
+    return errors != 0;
+}
+
+
+static int program_byte(uint16_t addr, uint8_t value)
+{
+    flash_unlock();
+    wr(0x3555, 0xa0);
+    wr(addr, value);
+
+    for (unsigned int i = 0; i < 1000; i++) {
+        if (rd(addr) == value &&
+            rd(addr) == value)
+            return 0;
+
+        usleep(100);
+    }
+
+    fprintf(stderr,
+            "PROGRAM TIMEOUT at %04X\n", addr);
+
+    return 1;
+}
+
+static int erase_sector(uint16_t addr)
+{
+    flash_unlock();
+    wr(0x3555, 0x80);
+    flash_unlock();
+    wr(addr, 0x30);
+
+    usleep(100000);
+
+    for (unsigned int retry = 0; retry < 2000; retry++) {
+        if (rd(addr) == 0xff &&
+            rd(addr) == 0xff) {
+
+            unsigned int errors = 0;
+
+            for (unsigned int i = 0; i < 4096; i++) {
+                if (rd(addr + i) != 0xff)
+                    errors++;
+            }
+
+            if (errors == 0)
+                return 0;
+        }
+
+        usleep(1000);
+    }
+
+    fprintf(stderr,
+            "SECTOR ERASE TIMEOUT at %04X\n", addr);
+
+    return 1;
+}
+
+static int flash_write(const char *filename)
+{
+    uint8_t current[4096];
+
+    unsigned int skipped = 0;
+    unsigned int erased = 0;
+    unsigned int programmed = 0;
+    unsigned int written_bytes = 0;
+
+    if (load_rom_image(filename) != 0)
+        return 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[FLASH WRITE]\n");
+
+    for (unsigned int sector = 0;
+         sector < FLASH_SIZE / 4096; sector++) {
+
+        unsigned int bank = sector / 2;
+        unsigned int offset = sector * 4096;
+        uint16_t addr = 0xa000 + (sector % 2) * 4096;
+
+        unsigned int changed = 0;
+        unsigned int count = 0;
+        int need_erase = 0;
+
+        select_bank(bank);
+
+        for (unsigned int i = 0; i < 4096; i++) {
+            current[i] = rd(addr + i);
+
+            uint8_t target = rom_image[offset + i];
+
+            if (current[i] != target) {
+                changed++;
+
+                if ((current[i] & target) != target)
+                    need_erase = 1;
+            }
+        }
+
+        if (changed == 0) {
+            skipped++;
+            continue;
+        }
+
+        printf("Sector %03u  %06X  %s",
+               sector, offset,
+               need_erase ? "ERASE+PROGRAM" : "PROGRAM");
+
+        fflush(stdout);
+
+        if (need_erase) {
+            if (erase_sector(addr) != 0)
+                goto failed;
+
+            memset(current, 0xff, sizeof(current));
+            erased++;
+        }
+        else {
+            programmed++;
+        }
+
+        for (unsigned int i = 0; i < 4096; i++) {
+            uint8_t target = rom_image[offset + i];
+
+            if (current[i] == target)
+                continue;
+
+            if (program_byte(addr + i, target) != 0) {
+                fprintf(stderr,
+                        "Flash offset: %06X\n",
+                        offset + i);
+                goto failed;
+            }
+
+            count++;
+            written_bytes++;
+        }
+
+        for (unsigned int i = 0; i < 4096; i++) {
+            uint8_t actual = rd(addr + i);
+
+            if (actual != rom_image[offset + i]) {
+                fprintf(stderr,
+                        "\nVERIFY ERROR at %06X"
+                        " expected=%02X actual=%02X\n",
+                        offset + i,
+                        rom_image[offset + i],
+                        actual);
+                goto failed;
+            }
+        }
+
+        printf("  bytes=%u  OK\n", count);
+    }
+
+    reset_banks();
+
+    printf("\n[WRITE SUMMARY]\n");
+    printf("Skip sectors        : %u\n", skipped);
+    printf("Program sectors     : %u\n", programmed);
+    printf("Erase sectors       : %u\n", erased);
+    printf("Programmed bytes    : %u\n", written_bytes);
+
+    printf("\n[FINAL FULL VERIFY]\n");
+
+    return flash_verify(filename);
+
+failed:
+    fprintf(stderr,
+            "\nWRITE ABORTED - DO NOT RETRY AUTOMATICALLY\n");
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    int result;
+    const char *command;
+    const char *filename = NULL;
+
+    if (argc < 3 || argc > 4)
+        goto usage;
+
+    if (strcmp(argv[1], "0") == 0)
+        slot = 0;
+    else if (strcmp(argv[1], "1") == 0)
+        slot = 1;
+    else
+        goto usage;
+
+    command = argv[2];
+
+    if (strcmp(command, "dump") == 0 ||
+        strcmp(command, "sram-dump") == 0 ||
+        strcmp(command, "plan") == 0 ||
+        strcmp(command, "verify") == 0 ||
+        strcmp(command, "write") == 0) {
+        if (argc != 4)
+            goto usage;
+
+        filename = argv[3];
+    }
+    else if (strcmp(command, "probe") == 0 ||
+             strcmp(command, "bank-test") == 0 ||
+             strcmp(command, "test-program") == 0 ||
+             strcmp(command, "test-erase") == 0) {
+        if (argc != 3)
+            goto usage;
+    }
+    else
+        goto usage;
+
+    printf("SIMPLEMEGA FLASH v%s\n", VERSION);
+    printf("SLOT=%d\n", slot);
+    printf("REQUIRED: ASCII8 / 4Mbit\n");
+    if (strcmp(command, "test-program") == 0)
+        printf("WARNING: ONE BYTE PROGRAM TEST\n");
+    else if (strcmp(command, "test-erase") == 0)
+        printf("WARNING: SECTOR 127 ERASE TEST\n");
+    else if (strcmp(command, "write") == 0)
+        printf("WARNING: FLASH CONTENT WILL BE MODIFIED\n");
+    else
+        printf("NO FLASH PROGRAM OR ERASE\n");
+
+    if (setup_io() != 0)
+        return 1;
+
+    if (strcmp(command, "probe") == 0)
+        result = flash_probe();
+    else if (strcmp(command, "bank-test") == 0)
+        result = flash_bank_test();
+    else if (strcmp(command, "test-program") == 0)
+        result = flash_test_program();
+    else if (strcmp(command, "test-erase") == 0)
+        result = flash_test_erase();
+    else if (strcmp(command, "write") == 0)
+        result = flash_write(filename);
+    else if (strcmp(command, "plan") == 0)
+        result = flash_plan(filename);
+    else if (strcmp(command, "verify") == 0)
+        result = flash_verify(filename);
+    else if (strcmp(command, "sram-dump") == 0)
+        result = sram_dump(filename);
+    else
+        result = flash_dump(filename);
+
+    clear_io();
+    return result;
+
+usage:
+    fprintf(stderr,
+        "Usage:\n"
+        "  %s <slot> probe\n"
+        "  %s <slot> bank-test\n"
+        "  %s <slot> dump filename\n"
+        "  %s <slot> sram-dump filename\n"
+        "  %s <slot> test-program\n"
+        "  %s <slot> test-erase\n"
+        "  %s <slot> plan filename\n"
+        "  %s <slot> verify filename\n"
+        "  %s <slot> write filename\n",
+        argv[0], argv[0], argv[0], argv[0],
+        argv[0], argv[0], argv[0], argv[0], argv[0]);
+
+    return 1;
+}
