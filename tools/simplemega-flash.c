@@ -4,10 +4,33 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.06"
-#define BANK_SIZE 8192
-#define BANK_COUNT 64
-#define FLASH_SIZE (BANK_SIZE * BANK_COUNT)
+#define VERSION "0.08"
+#define FLASH_SIZE 524288u
+#define MAX_BANK_SIZE 16384u
+#define SECTOR_SIZE 4096u
+
+static int ascii16 = 0;
+
+static unsigned int bank_size = 8192;
+static unsigned int bank_count = 64;
+static unsigned int sectors_per_bank = 2;
+
+static uint16_t bank_register = 0x7800;
+static uint16_t window_base = 0xa000;
+static uint8_t sram_select = 0x40;
+
+static void configure_mapper(int mode)
+{
+    ascii16 = mode;
+
+    bank_size = ascii16 ? 16384 : 8192;
+    bank_count = FLASH_SIZE / bank_size;
+    sectors_per_bank = bank_size / SECTOR_SIZE;
+
+    bank_register = ascii16 ? 0x7000 : 0x7800;
+    window_base = ascii16 ? 0x8000 : 0xa000;
+    sram_select = ascii16 ? 0x20 : 0x40;
+}
 
 extern int setup_io(void);
 extern void clear_io(void);
@@ -34,15 +57,21 @@ static uint8_t rd(uint16_t addr)
 
 static void select_bank(unsigned int bank)
 {
-    wr(0x7800, bank & 0x3f);
+    wr(bank_register, bank & (bank_count - 1));
 }
 
 static void reset_banks(void)
 {
-    wr(0x6000, 0);
-    wr(0x6800, 1);
-    wr(0x7000, 2);
-    wr(0x7800, 3);
+    if (ascii16) {
+        wr(0x6000, 0);
+        wr(0x7000, 1);
+    }
+    else {
+        wr(0x6000, 0);
+        wr(0x6800, 1);
+        wr(0x7000, 2);
+        wr(0x7800, 3);
+    }
 }
 
 static void flash_unlock(void)
@@ -123,7 +152,7 @@ static int flash_probe(void)
     printf("\nSST39SF040A detected\n");
     printf("Flash capacity: %u bytes\n", FLASH_SIZE);
     printf("Expected banks: %u x %u bytes\n",
-           BANK_COUNT, BANK_SIZE);
+           bank_count, bank_size);
 
     return 0;
 }
@@ -135,14 +164,14 @@ static int flash_bank_test(void)
 
     printf("\n[BANK TEST]\n");
 
-    for (unsigned int bank = 0; bank < BANK_COUNT; bank++) {
+    for (unsigned int bank = 0; bank < bank_count; bank++) {
         uint32_t hash = 2166136261u;
         uint8_t header[8];
 
         select_bank(bank);
 
-        for (unsigned int i = 0; i < BANK_SIZE; i++) {
-            uint8_t value = rd(0xa000 + i);
+        for (unsigned int i = 0; i < bank_size; i++) {
+            uint8_t value = rd(window_base + i);
 
             if (i < sizeof(header))
                 header[i] = value;
@@ -188,7 +217,7 @@ static int durable_close(FILE *fp)
 
 static int flash_dump(const char *filename)
 {
-    uint8_t buffer[BANK_SIZE];
+    uint8_t buffer[MAX_BANK_SIZE];
     int result = 0;
 
     if (flash_probe() != 0)
@@ -203,19 +232,19 @@ static int flash_dump(const char *filename)
 
     printf("\n[FLASH DUMP]\n");
 
-    for (unsigned int bank = 0; bank < BANK_COUNT; bank++) {
+    for (unsigned int bank = 0; bank < bank_count; bank++) {
         select_bank(bank);
 
-        for (unsigned int i = 0; i < BANK_SIZE; i++)
-            buffer[i] = rd(0xa000 + i);
+        for (unsigned int i = 0; i < bank_size; i++)
+            buffer[i] = rd(window_base + i);
 
-        if (fwrite(buffer, 1, BANK_SIZE, fp) != BANK_SIZE) {
+        if (fwrite(buffer, 1, bank_size, fp) != bank_size) {
             perror("fwrite");
             result = 1;
             break;
         }
 
-        printf("\rBANK %02X / 3F", bank);
+        printf("\rBANK %02X / %02X", bank, bank_count - 1);
         fflush(stdout);
     }
 
@@ -256,12 +285,13 @@ static int sram_dump(const char *filename)
     }
 
     printf("\n[SRAM DUMP]\n");
-    printf("Selecting SRAM: 7800H <- 40H\n");
+    printf("Selecting SRAM: %04XH <- %02XH\n",
+           bank_register, sram_select);
 
-    wr(0x7800, 0x40);
+    wr(bank_register, sram_select);
 
     for (unsigned int i = 0; i < sizeof(buffer); i++) {
-        buffer[i] = rd(0xa000 + i);
+        buffer[i] = rd(window_base + i);
 
         if (buffer[i] == 0xff)
             ff++;
@@ -290,7 +320,7 @@ static int sram_dump(const char *filename)
 
     for (unsigned int i = 0; i < 32; i++) {
         if ((i & 15) == 0)
-            printf("\n%04X: ", 0xa000 + i);
+            printf("\n%04X: ", window_base + i);
 
         printf("%02X ", buffer[i]);
     }
@@ -309,7 +339,7 @@ static int sram_dump(const char *filename)
 
 static int flash_test_program(void)
 {
-    const unsigned int bank = 0x3f;
+    const unsigned int bank = bank_count - 1;
     const uint16_t addr = 0xbfff;
     const uint8_t value = 0xa5;
     uint8_t actual = 0xff;
@@ -387,7 +417,7 @@ static int flash_test_program(void)
 
 static int flash_test_erase(void)
 {
-    const unsigned int bank = 0x3f;
+    const unsigned int bank = bank_count - 1;
     const uint16_t addr = 0xb000;
     int result = 1;
 
@@ -524,9 +554,10 @@ static int flash_plan(const char *filename)
     for (unsigned int sector = 0;
          sector < FLASH_SIZE / 4096; sector++) {
 
-        unsigned int bank = sector / 2;
+        unsigned int bank = sector / sectors_per_bank;
         unsigned int offset = sector * 4096;
-        uint16_t addr = 0xa000 + (sector % 2) * 4096;
+        uint16_t addr = window_base +
+            (sector % sectors_per_bank) * SECTOR_SIZE;
 
         unsigned int changed = 0;
         unsigned int non_ff = 0;
@@ -601,13 +632,13 @@ static int flash_verify(const char *filename)
     printf("\n[FLASH VERIFY]\n");
 
     for (unsigned int bank = 0;
-         bank < BANK_COUNT; bank++) {
+         bank < bank_count; bank++) {
 
         select_bank(bank);
 
-        for (unsigned int i = 0; i < BANK_SIZE; i++) {
-            unsigned int offset = bank * BANK_SIZE + i;
-            uint8_t actual = rd(0xa000 + i);
+        for (unsigned int i = 0; i < bank_size; i++) {
+            unsigned int offset = bank * bank_size + i;
+            uint8_t actual = rd(window_base + i);
             uint8_t expected = rom_image[offset];
 
             if (actual != expected) {
@@ -706,9 +737,10 @@ static int flash_write(const char *filename)
     for (unsigned int sector = 0;
          sector < FLASH_SIZE / 4096; sector++) {
 
-        unsigned int bank = sector / 2;
+        unsigned int bank = sector / sectors_per_bank;
         unsigned int offset = sector * 4096;
-        uint16_t addr = 0xa000 + (sector % 2) * 4096;
+        uint16_t addr = window_base +
+            (sector % sectors_per_bank) * SECTOR_SIZE;
 
         unsigned int changed = 0;
         unsigned int count = 0;
@@ -809,7 +841,9 @@ int main(int argc, char **argv)
     const char *command;
     const char *filename = NULL;
 
-    if (argc < 3 || argc > 4)
+    int arg = 2;
+
+    if (argc < 3 || argc > 6)
         goto usage;
 
     if (strcmp(argv[1], "0") == 0)
@@ -819,23 +853,40 @@ int main(int argc, char **argv)
     else
         goto usage;
 
-    command = argv[2];
+    configure_mapper(0);
+
+    if (strcmp(argv[arg], "ascii8") == 0 ||
+        strcmp(argv[arg], "ascii16") == 0) {
+
+        configure_mapper(strcmp(argv[arg], "ascii16") == 0);
+        arg++;
+
+        if (arg >= argc || strcmp(argv[arg], "4m") != 0)
+            goto usage;
+
+        arg++;
+    }
+
+    if (arg >= argc)
+        goto usage;
+
+    command = argv[arg++];
 
     if (strcmp(command, "dump") == 0 ||
         strcmp(command, "sram-dump") == 0 ||
         strcmp(command, "plan") == 0 ||
         strcmp(command, "verify") == 0 ||
         strcmp(command, "write") == 0) {
-        if (argc != 4)
+        if (argc != arg + 1)
             goto usage;
 
-        filename = argv[3];
+        filename = argv[arg];
     }
     else if (strcmp(command, "probe") == 0 ||
              strcmp(command, "bank-test") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
-        if (argc != 3)
+        if (argc != arg)
             goto usage;
     }
     else
@@ -843,7 +894,8 @@ int main(int argc, char **argv)
 
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
     printf("SLOT=%d\n", slot);
-    printf("REQUIRED: ASCII8 / 4Mbit\n");
+    printf("REQUIRED: %s / 4Mbit\n",
+           ascii16 ? "ASCII16" : "ASCII8");
     if (strcmp(command, "test-program") == 0)
         printf("WARNING: ONE BYTE PROGRAM TEST\n");
     else if (strcmp(command, "test-erase") == 0)
@@ -881,6 +933,8 @@ int main(int argc, char **argv)
 usage:
     fprintf(stderr,
         "Usage:\n"
+        "  Extended syntax: <slot> ascii8|ascii16 4m command [filename]\n"
+        "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"
         "  %s <slot> dump filename\n"
