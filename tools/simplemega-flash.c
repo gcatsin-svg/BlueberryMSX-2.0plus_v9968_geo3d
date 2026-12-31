@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.24h"
+#define VERSION "0.24i"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1745,6 +1745,45 @@ static void detect_failure_snapshot(
     msxbus_debug_snapshot();
 
     printf("[END BUS DATA RETENTION TEST]\n");
+
+    if (ascii16 && capacity_mbit == 4 &&
+        reg == 0x7000 &&
+        (value == 0x20 || value == 0x40 || value == 0x80) &&
+        (addr == 0x8000 || addr == 0xa000)) {
+
+        printf("\n[SRAM RESELECT TEST]\n");
+
+        for (unsigned int round = 0; round < 4; round++) {
+            uint8_t rom[8];
+            uint8_t ram[8];
+
+            wr(0x7000, 0x00);
+
+            for (unsigned int i = 0; i < 8; i++)
+                rom[i] = rd(addr + i);
+
+            wr(0x7000, value);
+
+            for (unsigned int i = 0; i < 8; i++)
+                ram[i] = rd(addr + i);
+
+            printf("Round %u:\n", round + 1);
+
+            printf("  ROM  %04X:", addr);
+            for (unsigned int i = 0; i < 8; i++)
+                printf(" %02X", rom[i]);
+
+            printf("\n  SRAM %04X:", addr);
+            for (unsigned int i = 0; i < 8; i++)
+                printf(" %02X", ram[i]);
+
+            printf("\n");
+        }
+
+        msxbus_debug_snapshot();
+
+        printf("[END SRAM RESELECT TEST]\n");
+    }
 
     printf("[END FAILURE SNAPSHOT]\n");
     fflush(stdout);
