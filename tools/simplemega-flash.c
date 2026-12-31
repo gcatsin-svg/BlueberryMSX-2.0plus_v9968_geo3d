@@ -4,12 +4,14 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.08"
+#define VERSION "0.12"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
 
 static int ascii16 = 0;
+static int konami8 = 0;
+static unsigned int rom_capacity = FLASH_SIZE;
 
 static unsigned int bank_size = 8192;
 static unsigned int bank_count = 64;
@@ -21,15 +23,22 @@ static uint8_t sram_select = 0x40;
 
 static void configure_mapper(int mode)
 {
-    ascii16 = mode;
+    ascii16 = (mode == 1);
+    konami8 = (mode == 2);
+
+    rom_capacity = konami8 ? 131072u : FLASH_SIZE;
 
     bank_size = ascii16 ? 16384 : 8192;
-    bank_count = FLASH_SIZE / bank_size;
+    bank_count = rom_capacity / bank_size;
     sectors_per_bank = bank_size / SECTOR_SIZE;
 
-    bank_register = ascii16 ? 0x7000 : 0x7800;
+    bank_register = konami8 ? 0xa000 :
+                    ascii16 ? 0x7000 : 0x7800;
+
     window_base = ascii16 ? 0x8000 : 0xa000;
-    sram_select = ascii16 ? 0x20 : 0x40;
+
+    sram_select = konami8 ? 0x10 :
+                  ascii16 ? 0x20 : 0x40;
 }
 
 extern int setup_io(void);
@@ -62,7 +71,12 @@ static void select_bank(unsigned int bank)
 
 static void reset_banks(void)
 {
-    if (ascii16) {
+    if (konami8) {
+        wr(0x6000, 1);
+        wr(0x8000, 2);
+        wr(0xa000, 3);
+    }
+    else if (ascii16) {
         wr(0x6000, 0);
         wr(0x7000, 1);
     }
@@ -151,6 +165,7 @@ static int flash_probe(void)
 
     printf("\nSST39SF040A detected\n");
     printf("Flash capacity: %u bytes\n", FLASH_SIZE);
+    printf("Logical ROM capacity: %u bytes\n", rom_capacity);
     printf("Expected banks: %u x %u bytes\n",
            bank_count, bank_size);
 
@@ -259,7 +274,7 @@ static int flash_dump(const char *filename)
 
     if (result == 0)
         printf("Dump complete: %s (%u bytes)\n",
-               filename, FLASH_SIZE);
+               filename, rom_capacity);
     else
         fprintf(stderr, "Dump incomplete\n");
 
@@ -285,14 +300,30 @@ static int sram_dump(const char *filename)
     }
 
     printf("\n[SRAM DUMP]\n");
-    printf("Selecting SRAM: %04XH <- %02XH\n",
-           bank_register, sram_select);
+    if (konami8) {
+        for (unsigned int page = 0; page < 2; page++) {
+            uint8_t value = 0x10 | (page << 5);
 
-    wr(bank_register, sram_select);
+            printf("Selecting SRAM page %u: A000H <- %02XH\n",
+                   page, value);
+
+            wr(0xa000, value);
+
+            for (unsigned int i = 0; i < 4096; i++)
+                buffer[page * 4096 + i] = rd(0xb000 + i);
+        }
+    }
+    else {
+        printf("Selecting SRAM: %04XH <- %02XH\n",
+               bank_register, sram_select);
+
+        wr(bank_register, sram_select);
+
+        for (unsigned int i = 0; i < sizeof(buffer); i++)
+            buffer[i] = rd(window_base + i);
+    }
 
     for (unsigned int i = 0; i < sizeof(buffer); i++) {
-        buffer[i] = rd(window_base + i);
-
         if (buffer[i] == 0xff)
             ff++;
 
@@ -320,7 +351,7 @@ static int sram_dump(const char *filename)
 
     for (unsigned int i = 0; i < 32; i++) {
         if ((i & 15) == 0)
-            printf("\n%04X: ", window_base + i);
+            printf("\n%04X: ", (konami8 ? 0xb000 : window_base) + i);
 
         printf("%02X ", buffer[i]);
     }
@@ -351,7 +382,8 @@ static int flash_test_program(void)
     select_bank(bank);
 
     printf("\n[ONE BYTE PROGRAM TEST]\n");
-    printf("Flash address: 07FFFFH\n");
+    printf("Flash address: %06XH\n",
+           rom_capacity - 1);
     printf("Bank: %02X\n", bank);
     printf("MSX address: %04X\n", addr);
 
@@ -427,8 +459,11 @@ static int flash_test_erase(void)
     select_bank(bank);
 
     printf("\n[SECTOR ERASE TEST]\n");
-    printf("Sector: 127\n");
-    printf("Flash address: 07F000H - 07FFFFH\n");
+    printf("Sector: %u\n",
+           rom_capacity / SECTOR_SIZE - 1);
+    printf("Flash address: %06XH - %06XH\n",
+           rom_capacity - SECTOR_SIZE,
+           rom_capacity - 1);
     printf("Bank: %02X\n", bank);
     printf("MSX address: B000H - BFFFH\n");
 
@@ -448,7 +483,8 @@ static int flash_test_erase(void)
 
     printf("Target sector precheck: OK\n");
     printf("Before: %02X\n", rd(0xbfff));
-    printf("Erasing sector 127...\n");
+    printf("Erasing sector %u...\n",
+           rom_capacity / SECTOR_SIZE - 1);
 
     flash_unlock();
     wr(0x3555, 0x80);
@@ -509,7 +545,7 @@ static int load_rom_image(const char *filename)
     memset(rom_image, 0xff, sizeof(rom_image));
 
     size_t size = fread(rom_image, 1,
-                        sizeof(rom_image), fp);
+                        rom_capacity, fp);
 
     if (ferror(fp)) {
         perror("fread");
@@ -519,7 +555,8 @@ static int load_rom_image(const char *filename)
 
     if (size == 0 || fgetc(fp) != EOF || ferror(fp)) {
         fprintf(stderr,
-                "Invalid ROM size (1-524288 bytes required)\n");
+                "Invalid ROM size (1-%u bytes required)\n",
+                rom_capacity);
         fclose(fp);
         return 1;
     }
@@ -530,7 +567,7 @@ static int load_rom_image(const char *filename)
     printf("File: %s\n", filename);
     printf("ROM size: %zu bytes\n", size);
     printf("FF padding: %zu bytes\n",
-           sizeof(rom_image) - size);
+           rom_capacity - size);
 
     return 0;
 }
@@ -552,7 +589,7 @@ static int flash_plan(const char *filename)
     printf("\n[FLASH WRITE PLAN]\n");
 
     for (unsigned int sector = 0;
-         sector < FLASH_SIZE / 4096; sector++) {
+         sector < rom_capacity / SECTOR_SIZE; sector++) {
 
         unsigned int bank = sector / sectors_per_bank;
         unsigned int offset = sector * 4096;
@@ -608,7 +645,8 @@ static int flash_plan(const char *filename)
     reset_banks();
 
     printf("\n[PLAN SUMMARY]\n");
-    printf("Total sectors       : 128\n");
+    printf("Total sectors       : %u\n",
+           rom_capacity / SECTOR_SIZE);
     printf("Skip sectors        : %u\n", skip);
     printf("Program sectors     : %u\n", program);
     printf("Erase sectors       : %u\n", erase);
@@ -655,7 +693,7 @@ static int flash_verify(const char *filename)
 
     reset_banks();
 
-    printf("Verified bytes: %u\n", FLASH_SIZE);
+    printf("Verified bytes: %u\n", rom_capacity);
     printf("Mismatch bytes: %u\n", errors);
     printf("VERIFY: %s\n",
            errors == 0 ? "OK" : "FAILED");
@@ -664,11 +702,16 @@ static int flash_verify(const char *filename)
 }
 
 
-static int program_byte(uint16_t addr, uint8_t value)
+static int program_byte(unsigned int bank,
+                        uint16_t addr, uint8_t value)
 {
     flash_unlock();
     wr(0x3555, 0xa0);
     wr(addr, value);
+
+    /* KONAMI8 data writes may also update Bank4Reg. */
+    if (konami8 && addr >= 0xa000 && addr < 0xb000)
+        select_bank(bank);
 
     for (unsigned int i = 0; i < 1000; i++) {
         if (rd(addr) == value &&
@@ -684,12 +727,16 @@ static int program_byte(uint16_t addr, uint8_t value)
     return 1;
 }
 
-static int erase_sector(uint16_t addr)
+static int erase_sector(unsigned int bank, uint16_t addr)
 {
     flash_unlock();
     wr(0x3555, 0x80);
     flash_unlock();
     wr(addr, 0x30);
+
+    /* KONAMI8 erase command may select SRAM. */
+    if (konami8 && addr >= 0xa000 && addr < 0xb000)
+        select_bank(bank);
 
     usleep(100000);
 
@@ -735,7 +782,7 @@ static int flash_write(const char *filename)
     printf("\n[FLASH WRITE]\n");
 
     for (unsigned int sector = 0;
-         sector < FLASH_SIZE / 4096; sector++) {
+         sector < rom_capacity / SECTOR_SIZE; sector++) {
 
         unsigned int bank = sector / sectors_per_bank;
         unsigned int offset = sector * 4096;
@@ -773,7 +820,7 @@ static int flash_write(const char *filename)
         fflush(stdout);
 
         if (need_erase) {
-            if (erase_sector(addr) != 0)
+            if (erase_sector(bank, addr) != 0)
                 goto failed;
 
             memset(current, 0xff, sizeof(current));
@@ -789,7 +836,7 @@ static int flash_write(const char *filename)
             if (current[i] == target)
                 continue;
 
-            if (program_byte(addr + i, target) != 0) {
+            if (program_byte(bank, addr + i, target) != 0) {
                 fprintf(stderr,
                         "Flash offset: %06X\n",
                         offset + i);
@@ -835,6 +882,83 @@ failed:
     return 1;
 }
 
+
+static int flash_test_overlap(void)
+{
+    const unsigned int bank = 0x0f;
+    const uint16_t addr = 0xafff;
+    const uint8_t value = 0xb5;
+    uint8_t before[4096];
+    unsigned int errors = 0;
+    int completed = 0;
+
+    if (!konami8)
+        return 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    select_bank(bank);
+
+    printf("\n[KONAMI8 OVERLAP PROGRAM TEST]\n");
+    printf("Flash address: 01EFFFH\n");
+    printf("Bank: %02X\n", bank);
+    printf("MSX address: %04X\n", addr);
+
+    for (unsigned int i = 0; i < sizeof(before); i++)
+        before[i] = rd(0xa000 + i);
+
+    if (before[4095] != 0xff) {
+        fprintf(stderr, "ABORT: target byte is not FF\n");
+        reset_banks();
+        return 1;
+    }
+
+    printf("Before: %02X\n", before[4095]);
+    printf("Programming: %02X\n", value);
+
+    flash_unlock();
+    wr(0x3555, 0xa0);
+    wr(addr, value);
+
+    /* Restore the bank changed by the data write. */
+    select_bank(bank);
+
+    printf("Bank reselected: %02X\n", bank);
+
+    for (unsigned int retry = 0; retry < 1000; retry++) {
+        if (rd(addr) == value && rd(addr) == value) {
+            completed = 1;
+            break;
+        }
+
+        usleep(100);
+    }
+
+    if (!completed) {
+        fprintf(stderr, "PROGRAM TIMEOUT\n");
+        return 1;
+    }
+
+    printf("After: %02X\n", rd(addr));
+
+    for (unsigned int i = 0; i < sizeof(before); i++) {
+        uint8_t expected =
+            (i == 4095) ? value : before[i];
+
+        if (rd(0xa000 + i) != expected)
+            errors++;
+    }
+
+    reset_banks();
+
+    printf("Mismatch bytes: %u\n", errors);
+    printf("OVERLAP PROGRAM TEST: %s\n",
+           errors == 0 ? "OK" : "FAILED");
+
+    return errors != 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -856,9 +980,12 @@ int main(int argc, char **argv)
     configure_mapper(0);
 
     if (strcmp(argv[arg], "ascii8") == 0 ||
-        strcmp(argv[arg], "ascii16") == 0) {
+        strcmp(argv[arg], "ascii16") == 0 ||
+        strcmp(argv[arg], "konami8") == 0) {
 
-        configure_mapper(strcmp(argv[arg], "ascii16") == 0);
+        configure_mapper(
+            strcmp(argv[arg], "konami8") == 0 ? 2 :
+            strcmp(argv[arg], "ascii16") == 0 ? 1 : 0);
         arg++;
 
         if (arg >= argc || strcmp(argv[arg], "4m") != 0)
@@ -884,6 +1011,7 @@ int main(int argc, char **argv)
     }
     else if (strcmp(command, "probe") == 0 ||
              strcmp(command, "bank-test") == 0 ||
+             strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
         if (argc != arg)
@@ -892,14 +1020,23 @@ int main(int argc, char **argv)
     else
         goto usage;
 
+    if (!konami8 &&
+        strcmp(command, "test-overlap") == 0) {
+        fprintf(stderr, "KONAMI8 mode required\n");
+        return 1;
+    }
+
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
     printf("SLOT=%d\n", slot);
     printf("REQUIRED: %s / 4Mbit\n",
-           ascii16 ? "ASCII16" : "ASCII8");
-    if (strcmp(command, "test-program") == 0)
+           konami8 ? "KONAMI8" : ascii16 ? "ASCII16" : "ASCII8");
+    if (strcmp(command, "test-overlap") == 0)
+        printf("WARNING: KONAMI8 OVERLAP PROGRAM TEST\n");
+    else if (strcmp(command, "test-program") == 0)
         printf("WARNING: ONE BYTE PROGRAM TEST\n");
     else if (strcmp(command, "test-erase") == 0)
-        printf("WARNING: SECTOR 127 ERASE TEST\n");
+        printf("WARNING: SECTOR %u ERASE TEST\n",
+               rom_capacity / SECTOR_SIZE - 1);
     else if (strcmp(command, "write") == 0)
         printf("WARNING: FLASH CONTENT WILL BE MODIFIED\n");
     else
@@ -912,6 +1049,8 @@ int main(int argc, char **argv)
         result = flash_probe();
     else if (strcmp(command, "bank-test") == 0)
         result = flash_bank_test();
+    else if (strcmp(command, "test-overlap") == 0)
+        result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
         result = flash_test_program();
     else if (strcmp(command, "test-erase") == 0)
@@ -933,7 +1072,7 @@ int main(int argc, char **argv)
 usage:
     fprintf(stderr,
         "Usage:\n"
-        "  Extended syntax: <slot> ascii8|ascii16 4m command [filename]\n"
+        "  Extended syntax: <slot> ascii8|ascii16|konami8 4m command [filename]\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"
