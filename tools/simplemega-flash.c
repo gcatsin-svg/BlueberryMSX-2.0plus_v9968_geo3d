@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.24a"
+#define VERSION "0.24d"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1648,6 +1648,24 @@ static int detect_konami8(void)
     return errors != 0;
 }
 
+
+static void detect_dump_sample(const char *name,
+                               uint16_t addr,
+                               const uint8_t *buf)
+{
+    printf("%s:\n", name);
+
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++) {
+        if ((i & 15) == 0)
+            printf("  %04X:", addr + i);
+
+        printf(" %02X", buf[i]);
+
+        if ((i & 15) == 15)
+            printf("\n");
+    }
+}
+
 static int detect_test(void)
 {
     static const uint16_t regs[] = {
@@ -1794,6 +1812,23 @@ static int detect_test(void)
                     all_rom_match = 0;
 
                 if (!rom_match && !unchanged) {
+                    printf("\n[DETECT SAMPLE] "
+                           "REG=%04X VALUE=%02X WINDOW=%04X\n",
+                           regs[r], values[n], windows[w]);
+
+                    detect_dump_sample(
+                        "NORMAL", windows[w],
+                        normal[r][n][w]);
+
+                    detect_dump_sample(
+                        "AUTOSELECT", windows[w],
+                        id[r][n][w]);
+
+                    detect_dump_sample(
+                        "ID REFERENCE", windows[w],
+                        reference[w]);
+
+
                     detect_compare("AUTOSELECT",
                                    "NORMAL_MISMATCH",
                                    regs[r], values[n],
@@ -1897,6 +1932,46 @@ cleanup:
     reset_banks();
 
     printf("DETECT TEST: PASS\n");
+    return 0;
+}
+
+extern void msxbus_hardware_reset(void);
+
+static int detect_loop_test(int reset_each)
+{
+    const unsigned int count = 500;
+
+    printf("\n[DETECT LOOP TEST]\n");
+    printf("Single GPIO initialization\n");
+    printf("Hardware reset: %s\n",
+           reset_each ? "EVERY ITERATION" : "INITIAL ONLY");
+    printf("Iterations: %u\n", count);
+
+    for (unsigned int i = 1; i <= count; i++) {
+        int result;
+
+        printf("\n===== DETECT LOOP %u / %u =====\n",
+               i, count);
+        fflush(stdout);
+
+        if (reset_each) {
+            printf("Hardware RESET\n");
+            fflush(stdout);
+            msxbus_hardware_reset();
+        }
+
+        result = detect_test();
+
+        printf("Exit code: %d\n", result);
+        fflush(stdout);
+
+        if (result != 0) {
+            printf("DETECT FAILURE CAPTURED AT LOOP %u\n", i);
+            return result;
+        }
+    }
+
+    printf("\nALL %u DETECT LOOPS PASSED\n", count);
     return 0;
 }
 
@@ -2024,6 +2099,8 @@ int main(int argc, char **argv)
              strcmp(command, "mapper-test") == 0 ||
              strcmp(command, "id-test") == 0 ||
              strcmp(command, "detect-test") == 0 ||
+             strcmp(command, "detect-loop-test") == 0 ||
+             strcmp(command, "detect-reset-loop-test") == 0 ||
              strcmp(command, "detect-sram-start-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
@@ -2062,7 +2139,9 @@ int main(int argc, char **argv)
 
     if (strcmp(command, "mapper-test") != 0 &&
         strcmp(command, "capacity-test") != 0 &&
-        strcmp(command, "detect-test") != 0) {
+        strcmp(command, "detect-test") != 0 &&
+        strcmp(command, "detect-loop-test") != 0 &&
+        strcmp(command, "detect-reset-loop-test") != 0) {
 
         if (preflight_check() != 0) {
             clear_io();
@@ -2085,6 +2164,10 @@ int main(int argc, char **argv)
         result = id_test();
     else if (strcmp(command, "detect-test") == 0)
         result = detect_test();
+    else if (strcmp(command, "detect-loop-test") == 0)
+        result = detect_loop_test(0);
+    else if (strcmp(command, "detect-reset-loop-test") == 0)
+        result = detect_loop_test(1);
     else if (strcmp(command, "detect-sram-start-test") == 0)
         result = detect_sram_start_test();
     else if (strcmp(command, "test-overlap") == 0)
@@ -2114,6 +2197,8 @@ usage:
         "  Diagnostic: capacity-test (ASCII8/ASCII16)\n"
         "  Diagnostic: mapper-test (all mappers)\n"
         "  Diagnostic: detect-test (experimental)\n"
+        "  Diagnostic: detect-loop-test (500 iterations)\n"
+        "  Diagnostic: detect-reset-loop-test (500 resets)\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"

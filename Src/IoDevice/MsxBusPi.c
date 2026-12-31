@@ -596,6 +596,21 @@ int stick_this_thread_to_core(int core_id) {
    return sched_setaffinity(0, sizeof(cpu_set_t), &cpuset);
 }
 #endif
+void msxbus_hardware_reset(void)
+{
+    GPIO_SET = LE_D;
+    GPIO_CLR = LE_A | LE_C;
+    GPIO_SET = MSX_CONTROLS;
+    GPIO_SET = LE_C;
+    bcm2835_delay(1);
+    GPIO_CLR = LE_C;
+
+    GPIO_CLR = MSX_RESET;
+    bcm2835_delay(100);
+    GPIO_SET = MSX_RESET;
+    bcm2835_delay(100);
+}
+
 void clear_io()
 {
 //	spi_clear();
