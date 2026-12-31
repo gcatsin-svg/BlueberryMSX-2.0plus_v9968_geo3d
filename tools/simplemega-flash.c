@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.15"
+#define VERSION "0.16"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1025,15 +1025,20 @@ static void capacity_read(uint8_t value, uint8_t *buffer)
 
 static int capacity_test(void)
 {
-    uint8_t reference[8192];
-    uint8_t buffer[8192];
-    uint8_t repeat[8192];
+    static uint8_t sram[8192];
+    static uint8_t rom[8192];
+    static uint8_t buffer[8192];
+    static uint8_t repeat[8192];
 
-    unsigned int boundaries[3];
+    unsigned int boundary = ascii16 ? 8 : 16;
+    unsigned int mask = ascii16 ? 0x1f : 0x3f;
+
+    uint16_t ref_register = ascii16 ? 0x6000 : 0x7000;
+    uint16_t ref_window = ascii16 ? 0x4000 : 0x8000;
+
+    unsigned int candidates = 7;
     unsigned int detected = 0;
-    unsigned int candidates = 0;
     int stable = 1;
-    int observed[3][3];
 
     if (konami8) {
         fprintf(stderr,
@@ -1041,99 +1046,109 @@ static int capacity_test(void)
         return 1;
     }
 
-    if (flash_probe() != 0)
-        return 1;
+    reset_banks();
 
-    boundaries[0] = ascii16 ? 8 : 16;
-    boundaries[1] = boundaries[0] * 2;
-    boundaries[2] = boundaries[0] * 4;
+    printf("\n[CAPACITY SWITCH TEST V2]\n");
 
-    printf("\n[CAPACITY SWITCH TEST]\n");
-
-    /* Common SRAM selection, independent of capacity. */
-    capacity_read(0x80, reference);
+    capacity_read(0x80, sram);
     capacity_read(0x80, repeat);
 
-    if (memcmp(reference, repeat, sizeof(reference)) != 0)
+    if (memcmp(sram, repeat, sizeof(sram)) != 0)
         stable = 0;
 
-    capacity_read(0x00, buffer);
-    capacity_read(0x00, repeat);
+    for (unsigned int value = 0;
+         value <= boundary * 4 + 1;
+         value++) {
 
-    if (memcmp(buffer, repeat, sizeof(buffer)) != 0)
-        stable = 0;
+        int rom_match;
+        int sram_match;
+        const char *state;
 
-    if (memcmp(reference, buffer, sizeof(buffer)) == 0) {
-        printf("ROM and SRAM reference are identical\n");
-        stable = 0;
-    }
+        /*
+         * Read the corresponding physical ROM bank
+         * through a window unaffected by SRAM selection.
+         */
+        wr(ref_register, value & mask);
 
-    /* Test immediately before, at and after each boundary. */
-    for (unsigned int b = 0; b < 3; b++) {
-        for (unsigned int n = 0; n < 3; n++) {
-            uint8_t value = boundaries[b] + n - 1;
-            uint32_t hash = 2166136261u;
+        for (unsigned int i = 0; i < sizeof(rom); i++)
+            rom[i] = rd(ref_window + i);
 
-            capacity_read(value, buffer);
-            capacity_read(value, repeat);
+        for (unsigned int i = 0; i < sizeof(repeat); i++)
+            repeat[i] = rd(ref_window + i);
 
-            if (memcmp(buffer, repeat, sizeof(buffer)) != 0)
-                stable = 0;
+        if (memcmp(rom, repeat, sizeof(rom)) != 0)
+            stable = 0;
 
-            observed[b][n] =
-                memcmp(reference, buffer, sizeof(buffer)) == 0;
+        capacity_read(value, buffer);
+        capacity_read(value, repeat);
 
-            for (unsigned int i = 0; i < sizeof(buffer); i++) {
-                hash ^= buffer[i];
-                hash *= 16777619u;
-            }
+        if (memcmp(buffer, repeat, sizeof(buffer)) != 0)
+            stable = 0;
 
-            printf("%04XH <- %02XH : %s HASH=%08X\n",
-                   bank_register, value,
-                   observed[b][n] ?
-                       "SRAM MATCH" : "DIFFERENT ",
-                   (unsigned int)hash);
+        rom_match =
+            memcmp(buffer, rom, sizeof(buffer)) == 0;
+
+        sram_match =
+            memcmp(buffer, sram, sizeof(buffer)) == 0;
+
+        if (rom_match && sram_match)
+            state = "AMBIGUOUS";
+        else if (rom_match)
+            state = "ROM";
+        else if (sram_match)
+            state = "SRAM";
+        else {
+            state = "INVALID";
+            stable = 0;
         }
+
+        for (unsigned int c = 0; c < 3; c++) {
+            int expected_sram =
+                value >= (boundary << c);
+
+            if (expected_sram && !sram_match)
+                candidates &= ~(1u << c);
+
+            if (!expected_sram && !rom_match)
+                candidates &= ~(1u << c);
+        }
+
+        printf("%04XH <- %02XH : %-10s "
+               "candidates=%c%c%c\n",
+               bank_register, value, state,
+               candidates & 1 ? '1' : '-',
+               candidates & 2 ? '2' : '-',
+               candidates & 4 ? '4' : '-');
     }
 
-    /* Confirm that the SRAM reference has not changed. */
     capacity_read(0x80, repeat);
 
-    if (memcmp(reference, repeat, sizeof(reference)) != 0)
+    if (memcmp(sram, repeat, sizeof(sram)) != 0)
         stable = 0;
 
     reset_banks();
 
-    /* Compare observations against all supported capacities. */
-    for (unsigned int c = 0; c < 3; c++) {
-        int match = 1;
+    if (candidates == 1)
+        detected = 1;
+    else if (candidates == 2)
+        detected = 2;
+    else if (candidates == 4)
+        detected = 4;
 
-        for (unsigned int b = 0; b < 3; b++) {
-            for (unsigned int n = 0; n < 3; n++) {
-                unsigned int value = boundaries[b] + n - 1;
-                int expected = value >= boundaries[c];
+    printf("\nRequested capacity: %uMbit\n",
+           capacity_mbit);
 
-                if (observed[b][n] != expected)
-                    match = 0;
-            }
-        }
+    printf("Read stability: %s\n",
+           stable ? "OK" : "FAILED");
 
-        if (match) {
-            detected = 1u << c;
-            candidates++;
-        }
-    }
-
-    printf("\nRequested capacity: %uMbit\n", capacity_mbit);
-    printf("Read stability: %s\n", stable ? "OK" : "FAILED");
-
-    if (!stable || candidates != 1) {
+    if (!stable || detected == 0) {
         printf("Detected capacity: UNKNOWN\n");
         printf("Capacity check: UNKNOWN\n");
         return 1;
     }
 
-    printf("Detected capacity: %uMbit (inferred)\n", detected);
+    printf("Detected capacity: %uMbit (inferred)\n",
+           detected);
 
     if (detected != capacity_mbit) {
         printf("Capacity check: MISMATCH\n");
@@ -1409,7 +1424,8 @@ int main(int argc, char **argv)
     else if (strcmp(command, "sram-test") == 0)
         result = sram_test();
     else if (strcmp(command, "capacity-test") == 0)
-        result = capacity_test();
+        result = mapper_test() == 0 ?
+                 capacity_test() : 1;
     else if (strcmp(command, "mapper-test") == 0)
         result = mapper_test();
     else if (strcmp(command, "test-overlap") == 0)
