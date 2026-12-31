@@ -6,7 +6,7 @@
 #include <time.h>
 #include <bcm2835.h>
 
-#define VERSION "0.30a"
+#define VERSION "1.00"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -2830,11 +2830,12 @@ int main(int argc, char **argv)
 
 usage:
     fprintf(stderr,
+        "SIMPLEMEGA FLASH v" VERSION "\n"
         "Usage:\n"
         "  Extended syntax: <slot> ascii8|ascii16|konami8 1m|2m|4m command [filename]\n"
         "  Diagnostic: capacity-test (ASCII8/ASCII16)\n"
         "  Diagnostic: mapper-test (all mappers)\n"
-        "  Diagnostic: detect-test (experimental)\n"
+        "  Diagnostic: detect-test (mapper/capacity detection)\n"
         "  Diagnostic: detect-loop-test (500 iterations)\n"
         "  Diagnostic: detect-reset-loop-test (500 resets)\n"
         "  Diagnostic: detect-reinit-loop-test (500 reinitializations)\n"

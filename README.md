@@ -90,6 +90,25 @@ R#30からVDPコマンドの転送元・転送先バンクを再構築します�
 いなかった拡張VRAMのデータは復元できません。
 不足領域はゼロクリアされます。
 
+## SimpleMega Flash / Simple Mega Flash書き込みツール
+
+A standalone Flash programming utility for the MSX Simple Mega Flash
+cartridge using the Raspberry Pi and RPMC slot board.
+
+Supports ASCII8, ASCII16 and KONAMI8, automatic mapper/capacity
+detection, sector-based Flash programming, full ROM verification,
+and verified SRAM backup.
+
+Raspberry PiとRPMCスロット基板を使用して、Simple Mega Flash
+カートリッジを直接読み出し・書き込みする独立ツールです。
+
+ASCII8、ASCII16、KONAMI8に対応し、マッパー・容量の自動判定、
+セクタ単位の差分書き込み、ROM全領域照合、SRAMバックアップ
+および読み出し異常検出機能を備えています。
+
+- [SimpleMega Flash v1.00 documentation / 使用説明書](Doc/SimpleMegaFlash.md)
+- [Original Simple Mega Flash project](https://github.com/v9938/MSX_SimpleMegaFlash)
+
 ## Acknowledgements / 謝辞
 
 The V9968 and Geo3D implementations in this fork are based on
