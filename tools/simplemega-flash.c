@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.24d"
+#define VERSION "0.24e"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1936,15 +1936,18 @@ cleanup:
 }
 
 extern void msxbus_hardware_reset(void);
+extern int msxbus_reinitialize(void);
 
-static int detect_loop_test(int reset_each)
+static int detect_loop_test(int mode)
 {
     const unsigned int count = 500;
 
     printf("\n[DETECT LOOP TEST]\n");
-    printf("Single GPIO initialization\n");
+    printf("bcm2835 initialization: INITIAL ONLY\n");
+    printf("GPIO reinitialization: %s\n",
+           mode == 2 ? "EVERY ITERATION" : "INITIAL ONLY");
     printf("Hardware reset: %s\n",
-           reset_each ? "EVERY ITERATION" : "INITIAL ONLY");
+           mode ? "EVERY ITERATION" : "INITIAL ONLY");
     printf("Iterations: %u\n", count);
 
     for (unsigned int i = 1; i <= count; i++) {
@@ -1954,7 +1957,16 @@ static int detect_loop_test(int reset_each)
                i, count);
         fflush(stdout);
 
-        if (reset_each) {
+        if (mode == 2) {
+            printf("GPIO REINITIALIZE\n");
+            fflush(stdout);
+
+            if (msxbus_reinitialize() != 0) {
+                fprintf(stderr, "GPIO reinitialization failed\n");
+                return 1;
+            }
+        }
+        else if (mode == 1) {
             printf("Hardware RESET\n");
             fflush(stdout);
             msxbus_hardware_reset();
@@ -2101,6 +2113,7 @@ int main(int argc, char **argv)
              strcmp(command, "detect-test") == 0 ||
              strcmp(command, "detect-loop-test") == 0 ||
              strcmp(command, "detect-reset-loop-test") == 0 ||
+             strcmp(command, "detect-reinit-loop-test") == 0 ||
              strcmp(command, "detect-sram-start-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
@@ -2141,7 +2154,8 @@ int main(int argc, char **argv)
         strcmp(command, "capacity-test") != 0 &&
         strcmp(command, "detect-test") != 0 &&
         strcmp(command, "detect-loop-test") != 0 &&
-        strcmp(command, "detect-reset-loop-test") != 0) {
+        strcmp(command, "detect-reset-loop-test") != 0 &&
+        strcmp(command, "detect-reinit-loop-test") != 0) {
 
         if (preflight_check() != 0) {
             clear_io();
@@ -2168,6 +2182,8 @@ int main(int argc, char **argv)
         result = detect_loop_test(0);
     else if (strcmp(command, "detect-reset-loop-test") == 0)
         result = detect_loop_test(1);
+    else if (strcmp(command, "detect-reinit-loop-test") == 0)
+        result = detect_loop_test(2);
     else if (strcmp(command, "detect-sram-start-test") == 0)
         result = detect_sram_start_test();
     else if (strcmp(command, "test-overlap") == 0)
@@ -2199,6 +2215,7 @@ usage:
         "  Diagnostic: detect-test (experimental)\n"
         "  Diagnostic: detect-loop-test (500 iterations)\n"
         "  Diagnostic: detect-reset-loop-test (500 resets)\n"
+        "  Diagnostic: detect-reinit-loop-test (500 reinitializations)\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"

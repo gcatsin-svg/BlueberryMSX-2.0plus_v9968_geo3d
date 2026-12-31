@@ -501,11 +501,9 @@ int rtapi_open_as_root(const char *filename, int mode) {
 //
 // Set up a memory regions to access GPIO
 //
-int setup_io()
+int msxbus_reinitialize(void)
 {
-	int i, speed_id, divisor ;	
-	if (!bcm2835_init()) return -1;
-	gpio = bcm2835_regbase(BCM2835_REGBASE_GPIO);
+    int i, speed_id, divisor;
 	bcm2835_gpio_write(18, HIGH);
         bcm2835_gpio_fsel(18, BCM2835_GPIO_FSEL_OUTP);
 
@@ -581,7 +579,17 @@ int setup_io()
 	GPIO_SET = MSX_RESET;
 	bcm2835_delay(100);
 	return 0;
-} // setup_io
+} // msxbus_reinitialize
+
+int setup_io()
+{
+    if (!bcm2835_init())
+        return -1;
+
+    gpio = bcm2835_regbase(BCM2835_REGBASE_GPIO);
+
+    return msxbus_reinitialize();
+}
 
 #if 0
 #define EINVAL 0
