@@ -6,7 +6,7 @@
 #include <time.h>
 #include <bcm2835.h>
 
-#define VERSION "0.26b"
+#define VERSION "0.27a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -2534,7 +2534,42 @@ int main(int argc, char **argv)
         }
     }
 
+    unsigned int startup_delay_ms = 0;
+
+    const char *startup_env =
+        getenv("SIMPLEMEGA_STARTUP_DELAY_MS");
+
+    if (startup_env) {
+        if (strcmp(startup_env, "0") == 0 ||
+            strcmp(startup_env, "100") == 0 ||
+            strcmp(startup_env, "300") == 0 ||
+            strcmp(startup_env, "600") == 0 ||
+            strcmp(startup_env, "1000") == 0) {
+
+            startup_delay_ms =
+                (unsigned int)atoi(startup_env);
+        }
+        else {
+            fprintf(stderr, "Invalid startup delay\n");
+            return 1;
+        }
+    }
+
+    if (startup_delay_ms &&
+        (strcmp(command, "detect-test") != 0 ||
+         recovery_mode ||
+         bus_delay_us ||
+         simplemega_read_delay_us ||
+         simplemega_release_delay_us)) {
+
+        fprintf(stderr,
+            "Startup delay requires detect-test "
+            "with other diagnostics disabled\n");
+        return 1;
+    }
+
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
+    printf("Startup delay: %u ms\n", startup_delay_ms);
 
     if (recovery_mode == 2)
         printf("Recovery idle delay: %u us\n",
@@ -2565,6 +2600,16 @@ int main(int argc, char **argv)
 
     if (setup_io() != 0)
         return 1;
+
+    if (startup_delay_ms) {
+        uint64_t start = recovery_now_us();
+
+        bcm2835_delay(startup_delay_ms);
+
+        printf("Startup wait completed: %llu us\n",
+               (unsigned long long)
+               (recovery_now_us() - start));
+    }
 
     if (strcmp(command, "mapper-test") != 0 &&
         strcmp(command, "capacity-test") != 0 &&
