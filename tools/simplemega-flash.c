@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.12"
+#define VERSION "0.13a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -12,6 +12,7 @@
 static int ascii16 = 0;
 static int konami8 = 0;
 static unsigned int rom_capacity = FLASH_SIZE;
+static unsigned int capacity_mbit = 4;
 
 static unsigned int bank_size = 8192;
 static unsigned int bank_count = 64;
@@ -21,12 +22,13 @@ static uint16_t bank_register = 0x7800;
 static uint16_t window_base = 0xa000;
 static uint8_t sram_select = 0x40;
 
-static void configure_mapper(int mode)
+static void configure_mapper(int mode, unsigned int mbit)
 {
     ascii16 = (mode == 1);
     konami8 = (mode == 2);
 
-    rom_capacity = konami8 ? 131072u : FLASH_SIZE;
+    capacity_mbit = mbit;
+    rom_capacity = konami8 ? 131072u : mbit * 131072u;
 
     bank_size = ascii16 ? 16384 : 8192;
     bank_count = rom_capacity / bank_size;
@@ -37,8 +39,7 @@ static void configure_mapper(int mode)
 
     window_base = ascii16 ? 0x8000 : 0xa000;
 
-    sram_select = konami8 ? 0x10 :
-                  ascii16 ? 0x20 : 0x40;
+    sram_select = konami8 ? 0x10 : bank_count;
 }
 
 extern int setup_io(void);
@@ -959,6 +960,61 @@ static int flash_test_overlap(void)
     return errors != 0;
 }
 
+static int sram_test(void)
+{
+    static const uint8_t values[] = {
+        0x00, 0x07, 0x08, 0x09,
+        0x0f, 0x10, 0x20, 0x40, 0x80
+    };
+
+    uint8_t buffer[8192];
+
+    if (!ascii16) {
+        fprintf(stderr, "ASCII16 mode required\n");
+        return 1;
+    }
+
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[SRAM SELECTION TEST]\n");
+
+    for (unsigned int n = 0; n < sizeof(values); n++) {
+        unsigned int ff = 0;
+        unsigned int zero = 0;
+        uint32_t hash = 2166136261u;
+
+        wr(0x7000, values[n]);
+
+        for (unsigned int i = 0; i < sizeof(buffer); i++) {
+            buffer[i] = rd(0x8000 + i);
+
+            if (buffer[i] == 0xff)
+                ff++;
+
+            if (buffer[i] == 0x00)
+                zero++;
+
+            hash ^= buffer[i];
+            hash *= 16777619u;
+        }
+
+        printf("7000H <- %02XH : ", values[n]);
+
+        for (unsigned int i = 0; i < 8; i++)
+            printf("%02X ", buffer[i]);
+
+        printf(" HASH=%08X FF=%u ZERO=%u\n",
+               (unsigned int)hash, ff, zero);
+    }
+
+    reset_banks();
+
+    printf("SRAM selection released\n");
+
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -977,20 +1033,37 @@ int main(int argc, char **argv)
     else
         goto usage;
 
-    configure_mapper(0);
+    configure_mapper(0, 4);
 
     if (strcmp(argv[arg], "ascii8") == 0 ||
         strcmp(argv[arg], "ascii16") == 0 ||
         strcmp(argv[arg], "konami8") == 0) {
 
-        configure_mapper(
+        int mode =
             strcmp(argv[arg], "konami8") == 0 ? 2 :
-            strcmp(argv[arg], "ascii16") == 0 ? 1 : 0);
+            strcmp(argv[arg], "ascii16") == 0 ? 1 : 0;
+        unsigned int mbit;
+
         arg++;
 
-        if (arg >= argc || strcmp(argv[arg], "4m") != 0)
+        if (arg >= argc)
             goto usage;
 
+        if (strcmp(argv[arg], "1m") == 0)
+            mbit = 1;
+        else if (strcmp(argv[arg], "2m") == 0)
+            mbit = 2;
+        else if (strcmp(argv[arg], "4m") == 0)
+            mbit = 4;
+        else
+            goto usage;
+
+        if (mode == 2 && mbit != 4) {
+            fprintf(stderr, "KONAMI8 requires 4Mbit switch setting\n");
+            return 1;
+        }
+
+        configure_mapper(mode, mbit);
         arg++;
     }
 
@@ -1011,6 +1084,7 @@ int main(int argc, char **argv)
     }
     else if (strcmp(command, "probe") == 0 ||
              strcmp(command, "bank-test") == 0 ||
+             strcmp(command, "sram-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
@@ -1020,6 +1094,16 @@ int main(int argc, char **argv)
     else
         goto usage;
 
+    if (capacity_mbit != 4 &&
+        (strcmp(command, "write") == 0 ||
+         strcmp(command, "test-program") == 0 ||
+         strcmp(command, "test-erase") == 0 ||
+         strcmp(command, "test-overlap") == 0)) {
+        fprintf(stderr,
+                "1Mbit/2Mbit write support is not enabled yet\n");
+        return 1;
+    }
+
     if (!konami8 &&
         strcmp(command, "test-overlap") == 0) {
         fprintf(stderr, "KONAMI8 mode required\n");
@@ -1028,8 +1112,9 @@ int main(int argc, char **argv)
 
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
     printf("SLOT=%d\n", slot);
-    printf("REQUIRED: %s / 4Mbit\n",
-           konami8 ? "KONAMI8" : ascii16 ? "ASCII16" : "ASCII8");
+    printf("REQUIRED: %s / %uMbit\n",
+           konami8 ? "KONAMI8" : ascii16 ? "ASCII16" : "ASCII8",
+           capacity_mbit);
     if (strcmp(command, "test-overlap") == 0)
         printf("WARNING: KONAMI8 OVERLAP PROGRAM TEST\n");
     else if (strcmp(command, "test-program") == 0)
@@ -1049,6 +1134,8 @@ int main(int argc, char **argv)
         result = flash_probe();
     else if (strcmp(command, "bank-test") == 0)
         result = flash_bank_test();
+    else if (strcmp(command, "sram-test") == 0)
+        result = sram_test();
     else if (strcmp(command, "test-overlap") == 0)
         result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
@@ -1072,7 +1159,7 @@ int main(int argc, char **argv)
 usage:
     fprintf(stderr,
         "Usage:\n"
-        "  Extended syntax: <slot> ascii8|ascii16|konami8 4m command [filename]\n"
+        "  Extended syntax: <slot> ascii8|ascii16|konami8 1m|2m|4m command [filename]\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"
