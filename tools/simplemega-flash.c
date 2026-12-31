@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.19b"
+#define VERSION "0.20b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1395,6 +1395,321 @@ static int id_test(void)
 }
 
 
+
+#define DETECT_SAMPLE 64
+
+static int detect_read(uint16_t addr, uint8_t *buf)
+{
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++)
+        buf[i] = rd(addr + i);
+
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++)
+        if (buf[i] != rd(addr + i))
+            return 1;
+
+    return 0;
+}
+
+
+static int detect_konami8(void)
+{
+    static const uint8_t values[] = {
+        0x03, 0x10, 0x30, 0x03
+    };
+
+    uint8_t normal[4][DETECT_SAMPLE];
+    uint8_t id[4][DETECT_SAMPLE];
+    uint8_t check[DETECT_SAMPLE];
+    uint8_t reference[DETECT_SAMPLE];
+
+    int errors = 0;
+
+    printf("\n[KONAMI8 POSITIVE DETECT TEST]\n");
+
+    mapper_safe_banks();
+    flash_reset();
+
+    for (unsigned int n = 0; n < 4; n++) {
+        mapper_safe_banks();
+        wr(0xa000, values[n]);
+
+        errors += detect_read(0xb000, normal[n]);
+    }
+
+    if (memcmp(normal[0], normal[3],
+               DETECT_SAMPLE) != 0)
+        errors++;
+
+    mapper_safe_banks();
+    wr(0xa000, 0x03);
+    flash_autoselect();
+
+    errors += detect_read(0x4000, reference);
+
+    if (reference[0] != 0xbf ||
+        reference[1] != 0xb7)
+        errors++;
+
+    for (unsigned int n = 0; n < 4; n++) {
+        int rom_match;
+        int unchanged;
+        int expected_sram = (n == 1 || n == 2);
+
+        mapper_safe_banks();
+        wr(0xa000, values[n]);
+
+        errors += detect_read(0xb000, id[n]);
+
+        rom_match = memcmp(
+            id[n], reference, DETECT_SAMPLE) == 0;
+
+        unchanged = memcmp(
+            id[n], normal[n], DETECT_SAMPLE) == 0;
+
+        printf("A000H <- %02XH : B000=%-5s\n",
+               values[n],
+               rom_match ?
+                   (unchanged ? "AMB" : "ROM") :
+                   (unchanged ? "SRAM" : "ERR"));
+
+        if (expected_sram) {
+            if (!unchanged || rom_match)
+                errors++;
+        }
+        else {
+            if (!rom_match)
+                errors++;
+        }
+
+        errors += detect_read(0x4000, check);
+
+        if (memcmp(check, reference,
+                   DETECT_SAMPLE) != 0)
+            errors++;
+    }
+
+    mapper_safe_banks();
+    wr(0xa000, 0x03);
+    flash_reset();
+
+    for (unsigned int n = 0; n < 4; n++) {
+        mapper_safe_banks();
+        wr(0xa000, values[n]);
+
+        errors += detect_read(0xb000, check);
+
+        if (memcmp(check, normal[n],
+                   DETECT_SAMPLE) != 0)
+            errors++;
+    }
+
+    mapper_safe_banks();
+    wr(0xa000, 0x03);
+
+    printf("KONAMI8 read/restore errors: %d\n", errors);
+
+    return errors != 0;
+}
+
+static int detect_test(void)
+{
+    static const uint16_t regs[] = {
+        0x7000, 0x7800
+    };
+
+    static const uint8_t values[] = {
+        0x00, 0x08, 0x10, 0x20, 0x40, 0x80
+    };
+
+    static const uint16_t windows[] = {
+        0x4000, 0x6000, 0x8000, 0xa000
+    };
+
+    static const char *names[] = {
+        "ASCII8", "ASCII16", "KONAMI8"
+    };
+
+    uint8_t normal[2][6][4][DETECT_SAMPLE];
+    uint8_t id[2][6][4][DETECT_SAMPLE];
+    uint8_t reference[4][DETECT_SAMPLE];
+    uint8_t check[DETECT_SAMPLE];
+
+    unsigned int candidates = 0x3f;
+    unsigned int detected_capacity = 0;
+    int detected_mapper = -1;
+    int requested = konami8 ? 2 : ascii16 ? 1 : 0;
+    int errors = 0;
+
+    printf("\n[AUTOSELECT DETECT TEST]\n");
+
+    /*
+     * Release ASCII SRAM without assuming a mapper.
+     * Only 6000H-7FFFH bank registers are used.
+     */
+    mapper_safe_banks();
+    flash_reset();
+
+    for (unsigned int r = 0; r < 2; r++) {
+        for (unsigned int n = 0; n < 6; n++) {
+            mapper_safe_banks();
+            wr(regs[r], values[n]);
+
+            for (unsigned int w = 0; w < 4; w++)
+                errors += detect_read(
+                    windows[w], normal[r][n][w]);
+        }
+    }
+
+    mapper_safe_banks();
+    flash_autoselect();
+
+    if (rd(0x4000) != 0xbf ||
+        rd(0x4001) != 0xb7) {
+        printf("Flash ID: FAILED\n");
+        errors++;
+        goto cleanup;
+    }
+
+    printf("Flash ID: BF/B7 OK\n");
+
+    for (unsigned int w = 0; w < 4; w++)
+        errors += detect_read(
+            windows[w], reference[w]);
+
+    for (unsigned int r = 0; r < 2; r++) {
+        for (unsigned int n = 0; n < 6; n++) {
+            mapper_safe_banks();
+            wr(regs[r], values[n]);
+
+            printf("%04XH <- %02XH :",
+                   regs[r], values[n]);
+
+            for (unsigned int w = 0; w < 4; w++) {
+                int rom_match;
+                int unchanged;
+
+                errors += detect_read(
+                    windows[w], id[r][n][w]);
+
+                rom_match = memcmp(
+                    id[r][n][w], reference[w],
+                    DETECT_SAMPLE) == 0;
+
+                unchanged = memcmp(
+                    id[r][n][w], normal[r][n][w],
+                    DETECT_SAMPLE) == 0;
+
+                printf(" %04X=%-5s", windows[w],
+                    rom_match ?
+                        (unchanged ? "AMB" : "ROM") :
+                        (unchanged ? "SRAM" : "ERR"));
+
+                for (unsigned int m = 0; m < 2; m++) {
+                    for (unsigned int c = 0; c < 3; c++) {
+                        unsigned int bit = 1u << (m * 3 + c);
+                        unsigned int boundary =
+                            (m == 0 ? 0x10 : 0x08) << c;
+
+                        int expected_sram =
+                            r == (m == 0 ? 1u : 0u) &&
+                            values[n] >= boundary &&
+                            w >= (m == 0 ? 3u : 2u);
+
+                        if (expected_sram && !unchanged)
+                            candidates &= ~bit;
+
+                        if (!expected_sram && !rom_match)
+                            candidates &= ~bit;
+                    }
+                }
+
+                if (!rom_match && !unchanged)
+                    errors++;
+            }
+
+            printf("\n");
+        }
+    }
+
+cleanup:
+    mapper_safe_banks();
+    flash_reset();
+
+    /*
+     * Repeat the normal-mode samples after leaving
+     * AUTOSELECT, including SRAM-selected windows.
+     */
+    for (unsigned int r = 0; r < 2; r++) {
+        for (unsigned int n = 0; n < 6; n++) {
+            mapper_safe_banks();
+            wr(regs[r], values[n]);
+
+            for (unsigned int w = 0; w < 4; w++) {
+                errors += detect_read(windows[w], check);
+
+                if (memcmp(check, normal[r][n][w],
+                           DETECT_SAMPLE) != 0)
+                    errors++;
+            }
+        }
+    }
+
+    mapper_safe_banks();
+
+    printf("\nRead/restore errors: %d\n", errors);
+    printf("ASCII candidates: %02XH\n", candidates);
+
+    if (!errors && candidates == 0) {
+        if (detect_konami8() == 0) {
+            printf("Detected: KONAMI8 / 4Mbit\n");
+            printf("Requested: %s / %uMbit\n",
+                   names[requested], capacity_mbit);
+
+            if (requested != 2 || capacity_mbit != 4) {
+                printf("DETECT TEST: MISMATCH\n");
+                return 1;
+            }
+
+            reset_banks();
+            printf("DETECT TEST: PASS\n");
+            return 0;
+        }
+    }
+
+    if (errors || candidates == 0 ||
+        (candidates & (candidates - 1)) != 0) {
+        printf("Detected mapper/capacity: UNKNOWN\n");
+        printf("DETECT TEST: FAILED\n");
+        return 1;
+    }
+
+    for (unsigned int m = 0; m < 2; m++) {
+        for (unsigned int c = 0; c < 3; c++) {
+            if (candidates == (1u << (m * 3 + c))) {
+                detected_mapper = m;
+                detected_capacity = 1u << c;
+            }
+        }
+    }
+
+    printf("Detected: %s / %uMbit\n",
+           names[detected_mapper], detected_capacity);
+
+    printf("Requested: %s / %uMbit\n",
+           names[requested], capacity_mbit);
+
+    if (detected_mapper != requested ||
+        detected_capacity != capacity_mbit) {
+        printf("DETECT TEST: MISMATCH\n");
+        return 1;
+    }
+
+    reset_banks();
+
+    printf("DETECT TEST: PASS\n");
+    return 0;
+}
+
 static int preflight_check(void)
 {
     printf("\n[PREFLIGHT CHECK]\n");
@@ -1495,6 +1810,7 @@ int main(int argc, char **argv)
              strcmp(command, "capacity-test") == 0 ||
              strcmp(command, "mapper-test") == 0 ||
              strcmp(command, "id-test") == 0 ||
+             strcmp(command, "detect-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
@@ -1531,7 +1847,8 @@ int main(int argc, char **argv)
         return 1;
 
     if (strcmp(command, "mapper-test") != 0 &&
-        strcmp(command, "capacity-test") != 0) {
+        strcmp(command, "capacity-test") != 0 &&
+        strcmp(command, "detect-test") != 0) {
 
         if (preflight_check() != 0) {
             clear_io();
@@ -1552,6 +1869,8 @@ int main(int argc, char **argv)
         result = mapper_test();
     else if (strcmp(command, "id-test") == 0)
         result = id_test();
+    else if (strcmp(command, "detect-test") == 0)
+        result = detect_test();
     else if (strcmp(command, "test-overlap") == 0)
         result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
@@ -1578,6 +1897,7 @@ usage:
         "  Extended syntax: <slot> ascii8|ascii16|konami8 1m|2m|4m command [filename]\n"
         "  Diagnostic: capacity-test (ASCII8/ASCII16)\n"
         "  Diagnostic: mapper-test (all mappers)\n"
+        "  Diagnostic: detect-test (experimental)\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"
