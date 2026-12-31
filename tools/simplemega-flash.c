@@ -4,10 +4,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.22c"
+#define VERSION "0.22d"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
+#define FLASH_TIMEOUT 2
 
 static int ascii16 = 0;
 static int konami8 = 0;
@@ -369,6 +370,22 @@ static int sram_dump(const char *filename)
 }
 
 
+static int flash_timeout(const char *operation,
+                         uint16_t addr)
+{
+    fprintf(stderr,
+            "\n%s TIMEOUT at %04XH\n", operation, addr);
+    fprintf(stderr,
+            "Flash completion could not be confirmed.\n"
+            "No further Flash commands will be issued.\n"
+            "DO NOT RETRY AUTOMATICALLY.\n"
+            "Allow Flash operation to finish before power cycling.\n"
+            "Inspect Flash contents before retrying.\n");
+
+    return FLASH_TIMEOUT;
+}
+
+
 static int flash_test_program(void)
 {
     const unsigned int bank = bank_count - 1;
@@ -410,13 +427,16 @@ static int flash_test_program(void)
     for (unsigned int i = 0; i < 1000; i++) {
         actual = rd(addr);
 
-        if (actual == value) {
+        if (actual == value && rd(addr) == value) {
             result = 0;
             break;
         }
 
         usleep(100);
     }
+
+    if (result != 0)
+        return flash_timeout("PROGRAM", addr);
 
     flash_reset();
     select_bank(bank);
@@ -496,7 +516,8 @@ static int flash_test_erase(void)
     usleep(100000);
 
     for (unsigned int i = 0; i < 2000; i++) {
-        if (rd(0xbfff) == 0xff) {
+        if (rd(0xbfff) == 0xff &&
+            rd(0xbfff) == 0xff) {
             result = 0;
             break;
         }
@@ -504,10 +525,8 @@ static int flash_test_erase(void)
         usleep(1000);
     }
 
-    if (result != 0) {
-        fprintf(stderr, "ERASE TIMEOUT\n");
-        return 1;
-    }
+    if (result != 0)
+        return flash_timeout("ERASE", addr);
 
     flash_reset();
     select_bank(bank);
@@ -728,10 +747,7 @@ static int program_byte(unsigned int bank,
         usleep(100);
     }
 
-    fprintf(stderr,
-            "PROGRAM TIMEOUT at %04X\n", addr);
-
-    return 1;
+    return flash_timeout("PROGRAM", addr);
 }
 
 static int erase_sector(unsigned int bank, uint16_t addr)
@@ -765,15 +781,13 @@ static int erase_sector(unsigned int bank, uint16_t addr)
         usleep(1000);
     }
 
-    fprintf(stderr,
-            "SECTOR ERASE TIMEOUT at %04X\n", addr);
-
-    return 1;
+    return flash_timeout("SECTOR ERASE", addr);
 }
 
 static int flash_write(const char *filename)
 {
     uint8_t current[4096];
+    int failure = 1;
 
     unsigned int skipped = 0;
     unsigned int erased = 0;
@@ -827,8 +841,12 @@ static int flash_write(const char *filename)
         fflush(stdout);
 
         if (need_erase) {
-            if (erase_sector(bank, addr) != 0)
+            int status = erase_sector(bank, addr);
+
+            if (status != 0) {
+                failure = status;
                 goto failed;
+            }
 
             memset(current, 0xff, sizeof(current));
             erased++;
@@ -843,7 +861,10 @@ static int flash_write(const char *filename)
             if (current[i] == target)
                 continue;
 
-            if (program_byte(bank, addr + i, target) != 0) {
+            int status = program_byte(bank, addr + i, target);
+
+            if (status != 0) {
+                failure = status;
                 fprintf(stderr,
                         "Flash offset: %06X\n",
                         offset + i);
@@ -884,9 +905,12 @@ static int flash_write(const char *filename)
     return flash_verify_loaded();
 
 failed:
+    if (failure != FLASH_TIMEOUT)
+        reset_banks();
+
     fprintf(stderr,
             "\nWRITE ABORTED - DO NOT RETRY AUTOMATICALLY\n");
-    return 1;
+    return failure;
 }
 
 
@@ -942,10 +966,8 @@ static int flash_test_overlap(void)
         usleep(100);
     }
 
-    if (!completed) {
-        fprintf(stderr, "PROGRAM TIMEOUT\n");
-        return 1;
-    }
+    if (!completed)
+        return flash_timeout("OVERLAP PROGRAM", addr);
 
     printf("After: %02X\n", rd(addr));
 
