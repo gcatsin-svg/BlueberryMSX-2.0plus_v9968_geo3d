@@ -604,6 +604,14 @@ int stick_this_thread_to_core(int core_id) {
    return sched_setaffinity(0, sizeof(cpu_set_t), &cpuset);
 }
 #endif
+int msxbus_library_reinitialize(void)
+{
+    if (!bcm2835_close())
+        return -1;
+
+    return setup_io();
+}
+
 void msxbus_hardware_reset(void)
 {
     GPIO_SET = LE_D;
