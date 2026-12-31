@@ -404,6 +404,7 @@ void SetData(int ioflag, int flag, int delay, unsigned char byte)
 
 #ifdef SIMPLEMEGA_TIMING_TEST
 extern unsigned int simplemega_read_delay_us;
+extern unsigned int simplemega_release_delay_us;
 #endif
 
 unsigned char GetData(int flag, int rflag, int delay)
@@ -434,6 +435,12 @@ unsigned char GetData(int flag, int rflag, int delay)
 
     GPIO_SET = LE_D;
     GPIO_SET = MSX_CONTROLS;
+
+#ifdef SIMPLEMEGA_TIMING_TEST
+    if (simplemega_release_delay_us)
+        bcm2835_delayMicroseconds(simplemega_release_delay_us);
+#endif
+
     GPIO_CLR = LE_C;
 
     return byte;
