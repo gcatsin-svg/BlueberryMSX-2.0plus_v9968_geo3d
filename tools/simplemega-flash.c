@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.20b"
+#define VERSION "0.21a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1712,26 +1712,13 @@ cleanup:
 
 static int preflight_check(void)
 {
-    printf("\n[PREFLIGHT CHECK]\n");
+    printf("\n[PREFLIGHT CHECK - AUTOSELECT]\n");
 
-    if (mapper_test() != 0) {
+    if (detect_test() != 0) {
         fprintf(stderr,
-                "PREFLIGHT FAILED: mapper check\n");
+                "PREFLIGHT FAILED: mapper/capacity check\n");
         return 1;
     }
-
-    if (!konami8) {
-        if (capacity_test() != 0) {
-            fprintf(stderr,
-                    "PREFLIGHT FAILED: capacity check\n");
-            return 1;
-        }
-    }
-    else {
-        printf("Capacity check: SKIPPED (KONAMI8)\n");
-    }
-
-    reset_banks();
 
     printf("\nPREFLIGHT: PASS\n");
     return 0;
