@@ -6,7 +6,7 @@
 #include <time.h>
 #include <bcm2835.h>
 
-#define VERSION "0.29a"
+#define VERSION "0.30a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -331,6 +331,119 @@ static void sram_read_buffer(uint8_t *buffer)
 }
 
 
+
+extern void msxbus_hardware_reset(void);
+extern int msxbus_reinitialize(void);
+extern int msxbus_library_reinitialize(void);
+
+static int preflight_check(void);
+
+static int sram_all_ff_diagnostic(void)
+{
+    uint8_t sample[8192];
+
+    static const char *const stages[] = {
+        "IDLE 600ms",
+        "FLASH PROBE",
+        "HARDWARE RESET",
+        "GPIO REINITIALIZE",
+        "BCM2835 REINITIALIZE"
+    };
+
+    printf("\n[SRAM ALL-FF DIAGNOSTIC]\n");
+    printf("Both initial reads returned all FF.\n");
+
+    for (unsigned int stage = 0; stage < 5; stage++) {
+        unsigned int non_ff = 0;
+        unsigned int first = 0;
+
+        printf("\n[SRAM DIAG %u/5: %s]\n",
+               stage + 1, stages[stage]);
+        fflush(stdout);
+
+        switch (stage) {
+        case 0:
+            bcm2835_delay(600);
+            break;
+
+        case 1:
+            if (flash_probe() != 0)
+                goto failed;
+            break;
+
+        case 2:
+            msxbus_hardware_reset();
+            break;
+
+        case 3:
+            if (msxbus_reinitialize() != 0)
+                goto failed;
+            break;
+
+        case 4:
+            if (msxbus_library_reinitialize() != 0)
+                goto failed;
+            break;
+        }
+
+        if (stage >= 2) {
+            printf("Recovery wait: 600 ms\n");
+            bcm2835_delay(600);
+
+            if (preflight_check() != 0)
+                goto failed;
+
+            if (flash_probe() != 0)
+                goto failed;
+        }
+
+        sram_read_buffer(sample);
+
+        for (unsigned int i = 0;
+             i < sizeof(sample); i++) {
+            if (sample[i] != 0xff) {
+                if (non_ff == 0)
+                    first = i;
+
+                non_ff++;
+            }
+        }
+
+        printf("Non-FF bytes: %u\n", non_ff);
+
+        if (non_ff != 0) {
+            printf("First non-FF: offset=%04X value=%02X\n",
+                   first, sample[first]);
+
+            fprintf(stderr,
+                    "SRAM DATA CHANGED AT STAGE %u: %s\n"
+                    "Initial all-FF data is unreliable.\n"
+                    "No output file created.\n",
+                    stage + 1, stages[stage]);
+
+            return 1;
+        }
+
+        printf("SRAM remains all FF\n");
+    }
+
+    fprintf(stderr,
+            "WARNING: SRAM remains all FF after all diagnostics.\n"
+            "Blank SRAM and persistent read failure "
+            "cannot be distinguished.\n"
+            "Saving unconfirmed all-FF data.\n");
+
+    return 0;
+
+failed:
+    fprintf(stderr,
+            "SRAM RECOVERY DIAGNOSTIC FAILED\n"
+            "No output file created.\n");
+
+    return 1;
+}
+
+
 static int sram_dump(const char *filename)
 {
     uint8_t buffer[8192];
@@ -389,6 +502,11 @@ static int sram_dump(const char *filename)
 
         if (buffer[i] == 0x00)
             zero++;
+    }
+
+    if (ff == sizeof(buffer)) {
+        if (sram_all_ff_diagnostic() != 0)
+            return 1;
     }
 
     FILE *fp = fopen(filename, "wbx");
