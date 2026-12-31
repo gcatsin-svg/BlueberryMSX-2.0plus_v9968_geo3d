@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.17"
+#define VERSION "0.18"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1407,16 +1407,6 @@ int main(int argc, char **argv)
     }
     else
         goto usage;
-
-    if (capacity_mbit != 4 &&
-        (strcmp(command, "write") == 0 ||
-         strcmp(command, "test-program") == 0 ||
-         strcmp(command, "test-erase") == 0 ||
-         strcmp(command, "test-overlap") == 0)) {
-        fprintf(stderr,
-                "1Mbit/2Mbit write support is not enabled yet\n");
-        return 1;
-    }
 
     if (!konami8 &&
         strcmp(command, "test-overlap") == 0) {
