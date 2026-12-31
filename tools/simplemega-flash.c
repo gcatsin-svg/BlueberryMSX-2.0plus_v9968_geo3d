@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.14"
+#define VERSION "0.15"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1144,6 +1144,147 @@ static int capacity_test(void)
     return 0;
 }
 
+/*
+ * Mapper-independent diagnostic.
+ *
+ * Only write to 6000H-7FFFH.
+ * Never issue Flash commands before identifying the mapper.
+ */
+static void mapper_safe_banks(void)
+{
+    wr(0x6000, 0);
+    wr(0x6800, 0);
+    wr(0x7000, 0);
+    wr(0x7800, 0);
+}
+
+static void mapper_read_windows(uint8_t buffer[4][8192])
+{
+    for (unsigned int w = 0; w < 4; w++) {
+        uint16_t base = 0x4000 + w * 0x2000;
+
+        for (unsigned int i = 0; i < 8192; i++)
+            buffer[w][i] = rd(base + i);
+    }
+}
+
+static int mapper_test(void)
+{
+    static const uint16_t registers[] = {
+        0x6000, 0x6800, 0x7000, 0x7800
+    };
+
+    static const char *names[] = {
+        "ASCII8", "ASCII16", "KONAMI8"
+    };
+
+    static const unsigned int expected[3][4] = {
+        { 1, 2, 4, 8 },
+        { 3, 0, 12, 0 },
+        { 2, 2, 0, 0 }
+    };
+
+    static uint8_t reference[4][8192];
+    static uint8_t buffer[4][8192];
+    static uint8_t repeat[4][8192];
+
+    unsigned int observed[4] = { 0, 0, 0, 0 };
+    unsigned int candidates = 0;
+    int detected = -1;
+    int stable = 1;
+
+    int requested = konami8 ? 2 : ascii16 ? 1 : 0;
+
+    printf("\n[MAPPER SWITCH TEST]\n");
+    printf("REG     4000 6000 8000 A000\n");
+
+    mapper_safe_banks();
+
+    for (unsigned int r = 0; r < 4; r++) {
+        mapper_safe_banks();
+
+        mapper_read_windows(reference);
+        mapper_read_windows(repeat);
+
+        if (memcmp(reference, repeat,
+                   sizeof(reference)) != 0)
+            stable = 0;
+
+        /*
+         * Values 1-7 never select SRAM in any
+         * supported ASCII capacity.
+         */
+        for (unsigned int bank = 1; bank <= 7; bank++) {
+            wr(registers[r], bank);
+
+            mapper_read_windows(buffer);
+            mapper_read_windows(repeat);
+
+            if (memcmp(buffer, repeat,
+                       sizeof(buffer)) != 0)
+                stable = 0;
+
+            for (unsigned int w = 0; w < 4; w++) {
+                if (memcmp(reference[w], buffer[w],
+                           sizeof(buffer[w])) != 0)
+                    observed[r] |= 1u << w;
+            }
+        }
+
+        mapper_safe_banks();
+        mapper_read_windows(repeat);
+
+        if (memcmp(reference, repeat,
+                   sizeof(reference)) != 0)
+            stable = 0;
+
+        printf("%04XH   ", registers[r]);
+
+        for (unsigned int w = 0; w < 4; w++)
+            printf("%-5s",
+                   (observed[r] & (1u << w)) ?
+                       "CHG" : "-");
+
+        printf("\n");
+    }
+
+    mapper_safe_banks();
+
+    for (unsigned int m = 0; m < 3; m++) {
+        int match = 1;
+
+        for (unsigned int r = 0; r < 4; r++) {
+            if (observed[r] != expected[m][r])
+                match = 0;
+        }
+
+        if (match) {
+            detected = m;
+            candidates++;
+        }
+    }
+
+    printf("\nRequested mapper: %s\n", names[requested]);
+    printf("Read stability: %s\n", stable ? "OK" : "FAILED");
+
+    if (!stable || candidates != 1) {
+        printf("Detected mapper: UNKNOWN\n");
+        printf("Mapper check: UNKNOWN\n");
+        return 1;
+    }
+
+    printf("Detected mapper: %s (inferred)\n",
+           names[detected]);
+
+    if (detected != requested) {
+        printf("Mapper check: MISMATCH\n");
+        return 1;
+    }
+
+    printf("Mapper check: MATCH\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -1215,6 +1356,7 @@ int main(int argc, char **argv)
              strcmp(command, "bank-test") == 0 ||
              strcmp(command, "sram-test") == 0 ||
              strcmp(command, "capacity-test") == 0 ||
+             strcmp(command, "mapper-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
@@ -1268,6 +1410,8 @@ int main(int argc, char **argv)
         result = sram_test();
     else if (strcmp(command, "capacity-test") == 0)
         result = capacity_test();
+    else if (strcmp(command, "mapper-test") == 0)
+        result = mapper_test();
     else if (strcmp(command, "test-overlap") == 0)
         result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
@@ -1293,6 +1437,7 @@ usage:
         "Usage:\n"
         "  Extended syntax: <slot> ascii8|ascii16|konami8 1m|2m|4m command [filename]\n"
         "  Diagnostic: capacity-test (ASCII8/ASCII16)\n"
+        "  Diagnostic: mapper-test (all mappers)\n"
         "  Legacy syntax (ASCII8 / 4Mbit):\n"
         "  %s <slot> probe\n"
         "  %s <slot> bank-test\n"
