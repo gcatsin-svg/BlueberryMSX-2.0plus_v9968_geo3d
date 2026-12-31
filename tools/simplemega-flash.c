@@ -5,7 +5,7 @@
 #include <unistd.h>
 #include <bcm2835.h>
 
-#define VERSION "0.25a"
+#define VERSION "0.25b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -52,6 +52,7 @@ extern void msxwrite(int slot, unsigned short addr,
 
 static int slot = 0;
 static unsigned int bus_delay_us = 0;
+unsigned int simplemega_read_delay_us = 0;
 
 void boardSetInt(unsigned int value)
 {
@@ -2315,7 +2316,46 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    const char *read_delay_env =
+        getenv("SIMPLEMEGA_READ_DELAY_US");
+
+    if (read_delay_env) {
+        if (strcmp(read_delay_env, "0") == 0)
+            simplemega_read_delay_us = 0;
+        else if (strcmp(read_delay_env, "1") == 0)
+            simplemega_read_delay_us = 1;
+        else if (strcmp(read_delay_env, "10") == 0)
+            simplemega_read_delay_us = 10;
+        else {
+            fprintf(stderr,
+                "Invalid SIMPLEMEGA_READ_DELAY_US (use 0, 1 or 10)\n");
+            return 1;
+        }
+    }
+
+#ifndef SIMPLEMEGA_TIMING_TEST
+    if (simplemega_read_delay_us) {
+        fprintf(stderr, "Timing test build required\n");
+        return 1;
+    }
+#endif
+
+    if (simplemega_read_delay_us &&
+        strcmp(command, "detect-test") != 0) {
+        fprintf(stderr,
+            "Experimental read delay is restricted to detect-test\n");
+        return 1;
+    }
+
+    if (bus_delay_us && simplemega_read_delay_us) {
+        fprintf(stderr,
+            "Do not combine bus delay and read delay experiments\n");
+        return 1;
+    }
+
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
+    printf("Additional read delay: %u us\n",
+           simplemega_read_delay_us);
     printf("Additional bus delay: %u us\n", bus_delay_us);
     printf("SLOT=%d\n", slot);
     printf("REQUIRED: %s / %uMbit\n",
