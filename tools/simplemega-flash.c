@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.21a"
+#define VERSION "0.22c"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -658,12 +658,9 @@ static int flash_plan(const char *filename)
     return 0;
 }
 
-static int flash_verify(const char *filename)
+static int flash_verify_loaded(void)
 {
     unsigned int errors = 0;
-
-    if (load_rom_image(filename) != 0)
-        return 1;
 
     if (flash_probe() != 0)
         return 1;
@@ -700,6 +697,15 @@ static int flash_verify(const char *filename)
            errors == 0 ? "OK" : "FAILED");
 
     return errors != 0;
+}
+
+
+static int flash_verify(const char *filename)
+{
+    if (load_rom_image(filename) != 0)
+        return 1;
+
+    return flash_verify_loaded();
 }
 
 
@@ -875,7 +881,7 @@ static int flash_write(const char *filename)
 
     printf("\n[FINAL FULL VERIFY]\n");
 
-    return flash_verify(filename);
+    return flash_verify_loaded();
 
 failed:
     fprintf(stderr,
@@ -1539,6 +1545,7 @@ static int detect_test(void)
     int detected_mapper = -1;
     int requested = konami8 ? 2 : ascii16 ? 1 : 0;
     int errors = 0;
+    int all_rom_match = 1;
 
     printf("\n[AUTOSELECT DETECT TEST]\n");
 
@@ -1548,6 +1555,32 @@ static int detect_test(void)
      */
     mapper_safe_banks();
     flash_reset();
+    flash_autoselect();
+
+    if (rd(0x4000) != 0xbf ||
+        rd(0x4001) != 0xb7) {
+        flash_reset();
+        fprintf(stderr, "Initial Flash ID check failed\n");
+        return 1;
+    }
+
+    /*
+     * ASCII SRAM has already been released.
+     * Flash is in AUTOSELECT mode.
+     * KONAMI8 inhibits SRAM writes at A000H-AFFFH.
+     */
+    wr(0xa000, 0x03);
+
+    if (rd(0x4000) != 0xbf ||
+        rd(0x4001) != 0xb7) {
+        flash_reset();
+        fprintf(stderr, "Flash ID changed after bank initialization\n");
+        return 1;
+    }
+
+    flash_reset();
+
+    printf("Initial SRAM selection released\n");
 
     for (unsigned int r = 0; r < 2; r++) {
         for (unsigned int n = 0; n < 6; n++) {
@@ -1623,6 +1656,9 @@ static int detect_test(void)
                     }
                 }
 
+                if (!rom_match)
+                    all_rom_match = 0;
+
                 if (!rom_match && !unchanged)
                     errors++;
             }
@@ -1659,7 +1695,10 @@ cleanup:
     printf("\nRead/restore errors: %d\n", errors);
     printf("ASCII candidates: %02XH\n", candidates);
 
-    if (!errors && candidates == 0) {
+    printf("All AUTOSELECT samples match: %s\n",
+           all_rom_match ? "YES" : "NO");
+
+    if (!errors && candidates == 0 && all_rom_match) {
         if (detect_konami8() == 0) {
             printf("Detected: KONAMI8 / 4Mbit\n");
             printf("Requested: %s / %uMbit\n",
@@ -1723,6 +1762,42 @@ static int preflight_check(void)
     printf("\nPREFLIGHT: PASS\n");
     return 0;
 }
+
+static int detect_sram_start_test(void)
+{
+    int errors = 0;
+
+    if (!konami8) {
+        fprintf(stderr, "KONAMI8 mode required\n");
+        return 1;
+    }
+
+    for (unsigned int page = 0; page < 2; page++) {
+        uint8_t value = 0x10 | (page << 5);
+
+        printf("\n[SRAM START TEST - PAGE %u]\n", page);
+
+        reset_banks();
+        wr(0xa000, value);
+
+        printf("Initial SRAM selection: A000H <- %02XH\n",
+               value);
+
+        print_bytes(0xb000, 16);
+
+        if (detect_test() != 0)
+            errors++;
+
+        reset_banks();
+        flash_reset();
+    }
+
+    printf("\nSRAM START TEST: %s\n",
+           errors ? "FAILED" : "PASS");
+
+    return errors != 0;
+}
+
 
 int main(int argc, char **argv)
 {
@@ -1798,6 +1873,7 @@ int main(int argc, char **argv)
              strcmp(command, "mapper-test") == 0 ||
              strcmp(command, "id-test") == 0 ||
              strcmp(command, "detect-test") == 0 ||
+             strcmp(command, "detect-sram-start-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
@@ -1858,6 +1934,8 @@ int main(int argc, char **argv)
         result = id_test();
     else if (strcmp(command, "detect-test") == 0)
         result = detect_test();
+    else if (strcmp(command, "detect-sram-start-test") == 0)
+        result = detect_sram_start_test();
     else if (strcmp(command, "test-overlap") == 0)
         result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
