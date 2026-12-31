@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.24f"
+#define VERSION "0.24g"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1666,6 +1666,50 @@ static void detect_dump_sample(const char *name,
     }
 }
 
+extern void msxbus_debug_snapshot(void);
+
+static void detect_failure_snapshot(
+    const char *phase,
+    uint16_t reg,
+    uint8_t value,
+    uint16_t addr)
+{
+    printf("\n[DETECT FAILURE SNAPSHOT]\n");
+    printf("Phase=%s REG=%04X VALUE=%02X ADDR=%04X\n",
+           phase, reg, value, addr);
+
+    msxbus_debug_snapshot();
+
+    printf("Repeated %04X reads:", addr);
+
+    for (unsigned int i = 0; i < 16; i++) {
+        uint8_t data = rd(addr);
+        printf(" %02X", data);
+    }
+
+    printf("\n");
+
+    msxbus_debug_snapshot();
+
+    printf("Interleaved window reads:\n");
+
+    for (unsigned int i = 0; i < 8; i++) {
+        uint8_t a = rd(0x4000);
+        uint8_t b = rd(0x6000);
+        uint8_t c = rd(0x8000);
+        uint8_t d = rd(0xa000);
+
+        printf("%u: 4000=%02X 6000=%02X "
+               "8000=%02X A000=%02X\n",
+               i, a, b, c, d);
+    }
+
+    msxbus_debug_snapshot();
+
+    printf("[END FAILURE SNAPSHOT]\n");
+    fflush(stdout);
+}
+
 static int detect_test(void)
 {
     static const uint16_t regs[] = {
@@ -1695,6 +1739,7 @@ static int detect_test(void)
     int requested = konami8 ? 2 : ascii16 ? 1 : 0;
     int errors = 0;
     int all_rom_match = 1;
+    int snapshot_taken = 0;
 
     printf("\n[AUTOSELECT DETECT TEST]\n");
 
@@ -1812,6 +1857,13 @@ static int detect_test(void)
                     all_rom_match = 0;
 
                 if (!rom_match && !unchanged) {
+                    if (!snapshot_taken) {
+                        snapshot_taken = 1;
+                        detect_failure_snapshot(
+                            "AUTOSELECT",
+                            regs[r], values[n], windows[w]);
+                    }
+
                     printf("\n[DETECT SAMPLE] "
                            "REG=%04X VALUE=%02X WINDOW=%04X\n",
                            regs[r], values[n], windows[w]);
@@ -1868,10 +1920,19 @@ cleanup:
                     "RESTORE", regs[r], values[n],
                     windows[w], check);
 
-                errors += detect_compare(
+                int mismatch = detect_compare(
                     "RESTORE", "RESTORE_MISMATCH",
                     regs[r], values[n], windows[w],
                     normal[r][n][w], check);
+
+                if (mismatch && !snapshot_taken) {
+                    snapshot_taken = 1;
+                    detect_failure_snapshot(
+                        "RESTORE",
+                        regs[r], values[n], windows[w]);
+                }
+
+                errors += mismatch;
             }
         }
     }

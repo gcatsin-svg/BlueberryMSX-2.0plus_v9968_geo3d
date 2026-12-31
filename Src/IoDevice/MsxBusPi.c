@@ -326,6 +326,20 @@ void clear_io();
 void setup_gclk();
 
 
+void msxbus_debug_snapshot(void)
+{
+    printf("[GPIO SNAPSHOT] FSEL0=%08X FSEL1=%08X "
+           "FSEL2=%08X LEVEL=%08X\n",
+           (unsigned int)gpio[0],
+           (unsigned int)gpio[1],
+           (unsigned int)gpio[2],
+           (unsigned int)GPIO);
+
+    printf("[GPIO CONFIG] INPUT=%08X OUTPUT=%08X\n",
+           (unsigned int)gpio_fsel0_input,
+           (unsigned int)gpio_fsel0_output);
+}
+
 void SetAddress(unsigned short addr)
 {
     GPIO_SET = LE_D;
