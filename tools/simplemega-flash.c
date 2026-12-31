@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.16"
+#define VERSION "0.17"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1300,6 +1300,33 @@ static int mapper_test(void)
     return 0;
 }
 
+static int preflight_check(void)
+{
+    printf("\n[PREFLIGHT CHECK]\n");
+
+    if (mapper_test() != 0) {
+        fprintf(stderr,
+                "PREFLIGHT FAILED: mapper check\n");
+        return 1;
+    }
+
+    if (!konami8) {
+        if (capacity_test() != 0) {
+            fprintf(stderr,
+                    "PREFLIGHT FAILED: capacity check\n");
+            return 1;
+        }
+    }
+    else {
+        printf("Capacity check: SKIPPED (KONAMI8)\n");
+    }
+
+    reset_banks();
+
+    printf("\nPREFLIGHT: PASS\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -1416,6 +1443,15 @@ int main(int argc, char **argv)
 
     if (setup_io() != 0)
         return 1;
+
+    if (strcmp(command, "mapper-test") != 0 &&
+        strcmp(command, "capacity-test") != 0) {
+
+        if (preflight_check() != 0) {
+            clear_io();
+            return 1;
+        }
+    }
 
     if (strcmp(command, "probe") == 0)
         result = flash_probe();
