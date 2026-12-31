@@ -3,8 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include <bcm2835.h>
 
-#define VERSION "0.24i"
+#define VERSION "0.25a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -50,20 +51,30 @@ extern void msxwrite(int slot, unsigned short addr,
                      unsigned char value);
 
 static int slot = 0;
+static unsigned int bus_delay_us = 0;
 
 void boardSetInt(unsigned int value)
 {
     (void)value;
 }
 
+static void bus_delay(void)
+{
+    if (bus_delay_us)
+        bcm2835_delayMicroseconds(bus_delay_us);
+}
+
 static void wr(uint16_t addr, uint8_t value)
 {
     msxwrite(slot, addr, value);
+    bus_delay();
 }
 
 static uint8_t rd(uint16_t addr)
 {
-    return msxread(slot, addr) & 0xff;
+    uint8_t value = msxread(slot, addr) & 0xff;
+    bus_delay();
+    return value;
 }
 
 static void select_bank(unsigned int bank)
@@ -2282,7 +2293,30 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    const char *delay_env = getenv("SIMPLEMEGA_BUS_DELAY_US");
+
+    if (delay_env) {
+        if (strcmp(delay_env, "0") == 0)
+            bus_delay_us = 0;
+        else if (strcmp(delay_env, "1") == 0)
+            bus_delay_us = 1;
+        else if (strcmp(delay_env, "10") == 0)
+            bus_delay_us = 10;
+        else {
+            fprintf(stderr,
+                "Invalid SIMPLEMEGA_BUS_DELAY_US (use 0, 1 or 10)\n");
+            return 1;
+        }
+    }
+
+    if (bus_delay_us && strcmp(command, "detect-test") != 0) {
+        fprintf(stderr,
+            "Experimental bus delay is restricted to detect-test\n");
+        return 1;
+    }
+
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
+    printf("Additional bus delay: %u us\n", bus_delay_us);
     printf("SLOT=%d\n", slot);
     printf("REQUIRED: %s / %uMbit\n",
            konami8 ? "KONAMI8" : ascii16 ? "ASCII16" : "ASCII8",
