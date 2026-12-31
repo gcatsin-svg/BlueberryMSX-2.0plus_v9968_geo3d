@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.18"
+#define VERSION "0.19b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1300,6 +1300,101 @@ static int mapper_test(void)
     return 0;
 }
 
+static int id_test(void)
+{
+    static const uint16_t registers[] = {
+        0x6000, 0x6800, 0x7000, 0x7800
+    };
+
+    static const uint16_t windows[] = {
+        0x4000, 0x6000, 0x8000, 0xa000
+    };
+
+    uint8_t before[4][16];
+    int errors = 0;
+
+    if (mapper_test() != 0)
+        return 1;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    reset_banks();
+
+    for (unsigned int w = 0; w < 4; w++)
+        for (unsigned int i = 0; i < 16; i++)
+            before[w][i] = rd(windows[w] + i);
+
+    printf("\n[AUTOSELECT BANK TEST]\n");
+
+    flash_autoselect();
+
+    for (unsigned int r = 0; r < 4; r++) {
+        mapper_safe_banks();
+
+        for (unsigned int bank = 0; bank < 8; bank++) {
+            wr(registers[r], bank);
+
+            printf("%04XH <- %02XH :", registers[r], bank);
+
+            for (unsigned int w = 0; w < 4; w++) {
+                uint8_t a = rd(windows[w]);
+                uint8_t b = rd(windows[w] + 1);
+
+                printf(" %04X=%02X/%02X",
+                       windows[w], a, b);
+            }
+
+            printf("\n");
+        }
+    }
+
+    printf("\n[AUTOSELECT SRAM SWITCH TEST]\n");
+
+    for (unsigned int r = 2; r < 4; r++) {
+        static const uint8_t values[] = {
+            0x00, 0x07, 0x08, 0x0f, 0x10,
+            0x1f, 0x20, 0x3f, 0x40, 0x80
+        };
+
+        for (unsigned int n = 0; n < sizeof(values); n++) {
+            mapper_safe_banks();
+
+            wr(registers[r], values[n]);
+
+            printf("%04XH <- %02XH :",
+                   registers[r], values[n]);
+
+            for (unsigned int w = 0; w < 4; w++) {
+                printf(" %04X=", windows[w]);
+
+                for (unsigned int i = 0; i < 8; i++)
+                    printf("%02X", rd(windows[w] + i));
+            }
+
+            printf("\n");
+
+            /* Release SRAM before any Flash command. */
+            mapper_safe_banks();
+        }
+    }
+
+    mapper_safe_banks();
+    flash_reset();
+    reset_banks();
+
+    for (unsigned int w = 0; w < 4; w++)
+        for (unsigned int i = 0; i < 16; i++)
+            if (before[w][i] != rd(windows[w] + i))
+                errors++;
+
+    printf("\nROM restoration mismatch: %d\n", errors);
+    printf("ID TEST: %s\n", errors ? "FAILED" : "OK");
+
+    return errors != 0;
+}
+
+
 static int preflight_check(void)
 {
     printf("\n[PREFLIGHT CHECK]\n");
@@ -1399,6 +1494,7 @@ int main(int argc, char **argv)
              strcmp(command, "sram-test") == 0 ||
              strcmp(command, "capacity-test") == 0 ||
              strcmp(command, "mapper-test") == 0 ||
+             strcmp(command, "id-test") == 0 ||
              strcmp(command, "test-overlap") == 0 ||
              strcmp(command, "test-program") == 0 ||
              strcmp(command, "test-erase") == 0) {
@@ -1454,6 +1550,8 @@ int main(int argc, char **argv)
                  capacity_test() : 1;
     else if (strcmp(command, "mapper-test") == 0)
         result = mapper_test();
+    else if (strcmp(command, "id-test") == 0)
+        result = id_test();
     else if (strcmp(command, "test-overlap") == 0)
         result = flash_test_overlap();
     else if (strcmp(command, "test-program") == 0)
