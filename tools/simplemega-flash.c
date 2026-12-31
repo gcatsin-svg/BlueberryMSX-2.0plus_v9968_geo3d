@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.23b"
+#define VERSION "0.24a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1458,14 +1458,60 @@ static int id_test(void)
 
 #define DETECT_SAMPLE 64
 
-static int detect_read(uint16_t addr, uint8_t *buf)
+static void detect_report(const char *phase,
+                          const char *kind,
+                          uint16_t reg,
+                          uint8_t value,
+                          uint16_t addr,
+                          uint8_t expected,
+                          uint8_t actual)
+{
+    fprintf(stderr,
+            "\n[DETECT DIAG] phase=%s kind=%s "
+            "reg=%04X value=%02X addr=%04X "
+            "expected=%02X actual=%02X xor=%02X\n",
+            phase, kind, reg, value, addr,
+            expected, actual, expected ^ actual);
+}
+
+static int detect_compare(const char *phase,
+                          const char *kind,
+                          uint16_t reg,
+                          uint8_t value,
+                          uint16_t addr,
+                          const uint8_t *expected,
+                          const uint8_t *actual)
+{
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++) {
+        if (expected[i] != actual[i]) {
+            detect_report(phase, kind, reg, value,
+                          addr + i, expected[i], actual[i]);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static int detect_read(const char *phase,
+                       uint16_t reg,
+                       uint8_t value,
+                       uint16_t addr,
+                       uint8_t *buf)
 {
     for (unsigned int i = 0; i < DETECT_SAMPLE; i++)
         buf[i] = rd(addr + i);
 
-    for (unsigned int i = 0; i < DETECT_SAMPLE; i++)
-        if (buf[i] != rd(addr + i))
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++) {
+        uint8_t actual = rd(addr + i);
+
+        if (buf[i] != actual) {
+            detect_report(phase, "REPEAT_READ",
+                          reg, value, addr + i,
+                          buf[i], actual);
             return 1;
+        }
+    }
 
     return 0;
 }
@@ -1493,18 +1539,23 @@ static int detect_konami8(void)
         mapper_safe_banks();
         wr(0xa000, values[n]);
 
-        errors += detect_read(0xb000, normal[n]);
+        errors += detect_read("KONAMI_NORMAL",
+                              0xa000, values[n],
+                              0xb000, normal[n]);
     }
 
-    if (memcmp(normal[0], normal[3],
-               DETECT_SAMPLE) != 0)
-        errors++;
+    errors += detect_compare("KONAMI_NORMAL",
+                             "BANK_RESTORE",
+                             0xa000, 0x03, 0xb000,
+                             normal[0], normal[3]);
 
     mapper_safe_banks();
     wr(0xa000, 0x03);
     flash_autoselect();
 
-    errors += detect_read(0x4000, reference);
+    errors += detect_read("KONAMI_ID_REFERENCE",
+                          0xa000, 0x03,
+                          0x4000, reference);
 
     if (reference[0] != 0xbf ||
         reference[1] != 0xb7)
@@ -1518,7 +1569,9 @@ static int detect_konami8(void)
         mapper_safe_banks();
         wr(0xa000, values[n]);
 
-        errors += detect_read(0xb000, id[n]);
+        errors += detect_read("KONAMI_AUTOSELECT",
+                              0xa000, values[n],
+                              0xb000, id[n]);
 
         rom_match = memcmp(
             id[n], reference, DETECT_SAMPLE) == 0;
@@ -1533,19 +1586,40 @@ static int detect_konami8(void)
                    (unchanged ? "SRAM" : "ERR"));
 
         if (expected_sram) {
-            if (!unchanged || rom_match)
+            if (!unchanged || rom_match) {
+                fprintf(stderr,
+                        "\n[DETECT DIAG] "
+                        "phase=KONAMI_AUTOSELECT "
+                        "reg=A000 value=%02X "
+                        "expected=SRAM rom_match=%d "
+                        "unchanged=%d\n",
+                        values[n], rom_match, unchanged);
+
+                detect_compare("KONAMI_AUTOSELECT",
+                               "SRAM_CHANGED",
+                               0xa000, values[n], 0xb000,
+                               normal[n], id[n]);
                 errors++;
+            }
         }
         else {
-            if (!rom_match)
+            if (!rom_match) {
+                detect_compare("KONAMI_AUTOSELECT",
+                               "ID_MISMATCH",
+                               0xa000, values[n], 0xb000,
+                               reference, id[n]);
                 errors++;
+            }
         }
 
-        errors += detect_read(0x4000, check);
+        errors += detect_read("KONAMI_ID_CHECK",
+                              0xa000, values[n],
+                              0x4000, check);
 
-        if (memcmp(check, reference,
-                   DETECT_SAMPLE) != 0)
-            errors++;
+        errors += detect_compare("KONAMI_ID_CHECK",
+                                 "ID_MISMATCH",
+                                 0xa000, values[n], 0x4000,
+                                 reference, check);
     }
 
     mapper_safe_banks();
@@ -1556,11 +1630,14 @@ static int detect_konami8(void)
         mapper_safe_banks();
         wr(0xa000, values[n]);
 
-        errors += detect_read(0xb000, check);
+        errors += detect_read("KONAMI_RESTORE",
+                              0xa000, values[n],
+                              0xb000, check);
 
-        if (memcmp(check, normal[n],
-                   DETECT_SAMPLE) != 0)
-            errors++;
+        errors += detect_compare("KONAMI_RESTORE",
+                                 "RESTORE_MISMATCH",
+                                 0xa000, values[n], 0xb000,
+                                 normal[n], check);
     }
 
     mapper_safe_banks();
@@ -1643,6 +1720,7 @@ static int detect_test(void)
 
             for (unsigned int w = 0; w < 4; w++)
                 errors += detect_read(
+                    "NORMAL", regs[r], values[n],
                     windows[w], normal[r][n][w]);
         }
     }
@@ -1661,6 +1739,7 @@ static int detect_test(void)
 
     for (unsigned int w = 0; w < 4; w++)
         errors += detect_read(
+            "ID_REFERENCE", 0, 0,
             windows[w], reference[w]);
 
     for (unsigned int r = 0; r < 2; r++) {
@@ -1676,6 +1755,7 @@ static int detect_test(void)
                 int unchanged;
 
                 errors += detect_read(
+                    "AUTOSELECT", regs[r], values[n],
                     windows[w], id[r][n][w]);
 
                 rom_match = memcmp(
@@ -1713,8 +1793,22 @@ static int detect_test(void)
                 if (!rom_match)
                     all_rom_match = 0;
 
-                if (!rom_match && !unchanged)
+                if (!rom_match && !unchanged) {
+                    detect_compare("AUTOSELECT",
+                                   "NORMAL_MISMATCH",
+                                   regs[r], values[n],
+                                   windows[w],
+                                   normal[r][n][w],
+                                   id[r][n][w]);
+
+                    detect_compare("AUTOSELECT",
+                                   "ID_MISMATCH",
+                                   regs[r], values[n],
+                                   windows[w],
+                                   reference[w],
+                                   id[r][n][w]);
                     errors++;
+                }
             }
 
             printf("\n");
@@ -1735,11 +1829,14 @@ cleanup:
             wr(regs[r], values[n]);
 
             for (unsigned int w = 0; w < 4; w++) {
-                errors += detect_read(windows[w], check);
+                errors += detect_read(
+                    "RESTORE", regs[r], values[n],
+                    windows[w], check);
 
-                if (memcmp(check, normal[r][n][w],
-                           DETECT_SAMPLE) != 0)
-                    errors++;
+                errors += detect_compare(
+                    "RESTORE", "RESTORE_MISMATCH",
+                    regs[r], values[n], windows[w],
+                    normal[r][n][w], check);
             }
         }
     }
