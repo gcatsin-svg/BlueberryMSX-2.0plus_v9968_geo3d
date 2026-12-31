@@ -3,9 +3,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 #include <bcm2835.h>
 
-#define VERSION "0.25c"
+#define VERSION "0.26b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -52,6 +53,9 @@ extern void msxwrite(int slot, unsigned short addr,
 
 static int slot = 0;
 static unsigned int bus_delay_us = 0;
+static int recovery_mode = 0;
+static int recovery_captured = 0;
+static unsigned int recovery_idle_us = 100000;
 unsigned int simplemega_read_delay_us = 0;
 unsigned int simplemega_release_delay_us = 0;
 
@@ -1506,14 +1510,105 @@ static int detect_compare(const char *phase,
     return 0;
 }
 
+
+static uint64_t recovery_now_us(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    return (uint64_t)ts.tv_sec * 1000000u +
+           (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static void recovery_probe(uint16_t addr,
+                           uint8_t expected,
+                           uint8_t actual)
+{
+    uint64_t start = recovery_now_us();
+    uint64_t elapsed = 0;
+    unsigned int reads = 0;
+    unsigned int consecutive = 0;
+    int recovered = 0;
+    uint8_t first = actual;
+    uint8_t last = actual;
+
+    recovery_captured = 1;
+
+    if (recovery_mode == 2)
+        bcm2835_delayMicroseconds(recovery_idle_us);
+
+    do {
+        last = rd(addr);
+        reads++;
+
+        if (reads == 1)
+            first = last;
+
+        if (last == expected)
+            consecutive++;
+        else
+            consecutive = 0;
+
+        elapsed = recovery_now_us() - start;
+
+        if (consecutive >= 8) {
+            recovered = 1;
+            break;
+        }
+
+        if (recovery_mode == 2 && reads >= 8)
+            break;
+
+    } while (recovery_mode == 2 ||
+             elapsed < 100000);
+
+    printf("\n[SRAM RECOVERY PROBE]\n");
+    printf("Mode: %s\n",
+           recovery_mode == 1 ? "POLL" : "IDLE");
+    printf("Address: %04X\n", addr);
+    printf("Expected: %02X\n", expected);
+    printf("Initial: %02X\n", actual);
+    printf("Final: %02X\n", last);
+    printf("Elapsed: %llu us\n",
+           (unsigned long long)elapsed);
+    printf("Read count: %u\n", reads);
+    printf("Consecutive matches: %u\n", consecutive);
+
+    if (recovery_mode == 2) {
+        printf("Idle wait: %u us\n", recovery_idle_us);
+        printf("First read after idle: %02X\n", first);
+        printf("First read match: %s\n",
+               first == expected ? "YES" : "NO");
+    }
+
+    printf("Recovery: %s\n",
+           recovered ? "YES" : "NO");
+    printf("[END SRAM RECOVERY PROBE]\n");
+}
+
 static int detect_read(const char *phase,
                        uint16_t reg,
                        uint8_t value,
                        uint16_t addr,
                        uint8_t *buf)
 {
-    for (unsigned int i = 0; i < DETECT_SAMPLE; i++)
+    for (unsigned int i = 0; i < DETECT_SAMPLE; i++) {
         buf[i] = rd(addr + i);
+
+        if (recovery_mode && !recovery_captured &&
+            ascii16 && capacity_mbit == 4 &&
+            strcmp(phase, "NORMAL") == 0 &&
+            reg == 0x7000 &&
+            (value == 0x20 ||
+             value == 0x40 ||
+             value == 0x80) &&
+            (addr == 0x8000 || addr == 0xa000) &&
+            i == 0 && buf[i] != 0xa2) {
+
+            recovery_probe(addr, 0xa2, buf[i]);
+        }
+    }
 
     for (unsigned int i = 0; i < DETECT_SAMPLE; i++) {
         uint8_t actual = rd(addr + i);
@@ -2392,7 +2487,61 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    const char *recovery_env =
+        getenv("SIMPLEMEGA_RECOVERY_MODE");
+
+    if (recovery_env) {
+        if (strcmp(recovery_env, "off") == 0)
+            recovery_mode = 0;
+        else if (strcmp(recovery_env, "poll") == 0)
+            recovery_mode = 1;
+        else if (strcmp(recovery_env, "idle") == 0)
+            recovery_mode = 2;
+        else {
+            fprintf(stderr, "Invalid recovery mode\n");
+            return 1;
+        }
+    }
+
+    if (recovery_mode &&
+        (!ascii16 || capacity_mbit != 4 ||
+         strcmp(command, "detect-test") != 0 ||
+         bus_delay_us ||
+         simplemega_read_delay_us ||
+         simplemega_release_delay_us)) {
+
+        fprintf(stderr,
+            "Recovery test requires ASCII16/4m detect-test "
+            "with all timing delays disabled\n");
+        return 1;
+    }
+
+    const char *idle_env =
+        getenv("SIMPLEMEGA_RECOVERY_IDLE_US");
+
+    if (idle_env) {
+        if (strcmp(idle_env, "1000") == 0 ||
+            strcmp(idle_env, "10000") == 0 ||
+            strcmp(idle_env, "30000") == 0 ||
+            strcmp(idle_env, "50000") == 0 ||
+            strcmp(idle_env, "70000") == 0 ||
+            strcmp(idle_env, "100000") == 0) {
+            recovery_idle_us = (unsigned int)atoi(idle_env);
+        }
+        else {
+            fprintf(stderr, "Invalid recovery idle time\n");
+            return 1;
+        }
+    }
+
     printf("SIMPLEMEGA FLASH v%s\n", VERSION);
+
+    if (recovery_mode == 2)
+        printf("Recovery idle delay: %u us\n",
+               recovery_idle_us);
+    printf("Recovery diagnostic: %s\n",
+           recovery_mode == 1 ? "POLL" :
+           recovery_mode == 2 ? "IDLE" : "OFF");
     printf("Additional release delay: %u us\n",
            simplemega_release_delay_us);
     printf("Additional read delay: %u us\n",
