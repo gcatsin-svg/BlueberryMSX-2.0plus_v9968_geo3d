@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.23a"
+#define VERSION "0.23b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -386,6 +386,47 @@ static int flash_timeout(const char *operation,
 }
 
 
+/*
+ * SST39SF040A DQ6 toggle-bit completion polling.
+ * Require three consecutive reads with stable DQ6.
+ */
+static int flash_wait_ready(const char *operation,
+                            uint16_t addr,
+                            unsigned int retries,
+                            unsigned int delay_us)
+{
+    for (unsigned int i = 0; i < retries; i++) {
+        uint8_t a = rd(addr);
+        uint8_t b = rd(addr);
+        uint8_t c = rd(addr);
+
+        if ((((a ^ b) | (b ^ c)) & 0x40) == 0)
+            return 0;
+
+        usleep(delay_us);
+    }
+
+    return flash_timeout(operation, addr);
+}
+
+static int flash_check_byte(const char *operation,
+                            uint16_t addr,
+                            uint8_t expected)
+{
+    uint8_t a = rd(addr);
+    uint8_t b = rd(addr);
+
+    if (a == expected && b == expected)
+        return 0;
+
+    fprintf(stderr,
+            "%s VERIFY FAILED at %04XH: "
+            "expected=%02X actual=%02X/%02X\n",
+            operation, addr, expected, a, b);
+
+    return 1;
+}
+
 static int flash_test_program(void)
 {
     const unsigned int bank = bank_count - 1;
@@ -423,20 +464,16 @@ static int flash_test_program(void)
     wr(0x3555, 0xa0);
     wr(addr, value);
 
-    /* Wait for byte programming to complete. */
-    for (unsigned int i = 0; i < 1000; i++) {
-        actual = rd(addr);
-
-        if (actual == value && rd(addr) == value) {
-            result = 0;
-            break;
-        }
-
-        usleep(100);
-    }
+    result = flash_wait_ready("PROGRAM", addr,
+                              1000, 100);
 
     if (result != 0)
-        return flash_timeout("PROGRAM", addr);
+        return result;
+
+    result = flash_check_byte("PROGRAM", addr, value);
+
+    if (result != 0)
+        return result;
 
     flash_reset();
     select_bank(bank);
@@ -515,18 +552,11 @@ static int flash_test_erase(void)
     /* Allow sector erase to complete. */
     usleep(100000);
 
-    for (unsigned int i = 0; i < 2000; i++) {
-        if (rd(0xbfff) == 0xff &&
-            rd(0xbfff) == 0xff) {
-            result = 0;
-            break;
-        }
-
-        usleep(1000);
-    }
+    result = flash_wait_ready("ERASE", 0xbfff,
+                              2000, 1000);
 
     if (result != 0)
-        return flash_timeout("ERASE", addr);
+        return result;
 
     flash_reset();
     select_bank(bank);
@@ -738,15 +768,13 @@ static int program_byte(unsigned int bank,
     if (konami8 && addr >= 0xa000 && addr < 0xb000)
         select_bank(bank);
 
-    for (unsigned int i = 0; i < 1000; i++) {
-        if (rd(addr) == value &&
-            rd(addr) == value)
-            return 0;
+    int result = flash_wait_ready("PROGRAM", addr,
+                                  1000, 100);
 
-        usleep(100);
-    }
+    if (result != 0)
+        return result;
 
-    return flash_timeout("PROGRAM", addr);
+    return flash_check_byte("PROGRAM", addr, value);
 }
 
 static int erase_sector(unsigned int bank, uint16_t addr)
@@ -762,25 +790,28 @@ static int erase_sector(unsigned int bank, uint16_t addr)
 
     usleep(100000);
 
-    for (unsigned int retry = 0; retry < 2000; retry++) {
-        if (rd(addr) == 0xff &&
-            rd(addr) == 0xff) {
+    int result = flash_wait_ready("SECTOR ERASE",
+                                  addr, 2000, 1000);
 
-            unsigned int errors = 0;
+    if (result != 0)
+        return result;
 
-            for (unsigned int i = 0; i < 4096; i++) {
-                if (rd(addr + i) != 0xff)
-                    errors++;
-            }
+    unsigned int errors = 0;
 
-            if (errors == 0)
-                return 0;
-        }
-
-        usleep(1000);
+    for (unsigned int i = 0; i < 4096; i++) {
+        if (rd(addr + i) != 0xff)
+            errors++;
     }
 
-    return flash_timeout("SECTOR ERASE", addr);
+    if (errors != 0) {
+        fprintf(stderr,
+                "SECTOR ERASE VERIFY FAILED at %04XH: "
+                "%u non-FF bytes\n",
+                addr, errors);
+        return 1;
+    }
+
+    return 0;
 }
 
 static int flash_write(const char *filename)
@@ -919,7 +950,7 @@ static int flash_test_overlap(void)
     const uint8_t value = 0xb5;
     uint8_t before[4096];
     unsigned int errors = 0;
-    int completed = 0;
+    int result;
 
     if (!konami8)
         return 1;
@@ -937,10 +968,13 @@ static int flash_test_overlap(void)
     for (unsigned int i = 0; i < sizeof(before); i++)
         before[i] = rd(0xa000 + i);
 
-    if (before[4095] != 0xff) {
-        fprintf(stderr, "ABORT: target byte is not FF\n");
-        reset_banks();
-        return 1;
+    for (unsigned int i = 0; i < sizeof(before); i++) {
+        if (before[i] != 0xff) {
+            fprintf(stderr,
+                    "ABORT: target sector is not empty\n");
+            reset_banks();
+            return 1;
+        }
     }
 
     printf("Before: %02X\n", before[4095]);
@@ -955,17 +989,17 @@ static int flash_test_overlap(void)
 
     printf("Bank reselected: %02X\n", bank);
 
-    for (unsigned int retry = 0; retry < 1000; retry++) {
-        if (rd(addr) == value && rd(addr) == value) {
-            completed = 1;
-            break;
-        }
+    result = flash_wait_ready("OVERLAP PROGRAM", addr,
+                              1000, 100);
 
-        usleep(100);
-    }
+    if (result != 0)
+        return result;
 
-    if (!completed)
-        return flash_timeout("OVERLAP PROGRAM", addr);
+    result = flash_check_byte("OVERLAP PROGRAM",
+                              addr, value);
+
+    if (result != 0)
+        return result;
 
     printf("After: %02X\n", rd(addr));
 
