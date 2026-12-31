@@ -6,7 +6,7 @@
 #include <time.h>
 #include <bcm2835.h>
 
-#define VERSION "0.27a"
+#define VERSION "0.28b"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -301,24 +301,8 @@ static int flash_dump(const char *filename)
 }
 
 
-static int sram_dump(const char *filename)
+static void sram_read_buffer(uint8_t *buffer)
 {
-    uint8_t buffer[8192];
-    unsigned int ff = 0;
-    unsigned int zero = 0;
-    int result = 0;
-
-    if (flash_probe() != 0)
-        return 1;
-
-    FILE *fp = fopen(filename, "wbx");
-
-    if (!fp) {
-        perror(filename);
-        return 1;
-    }
-
-    printf("\n[SRAM DUMP]\n");
     if (konami8) {
         for (unsigned int page = 0; page < 2; page++) {
             uint8_t value = 0x10 | (page << 5);
@@ -338,9 +322,66 @@ static int sram_dump(const char *filename)
 
         wr(bank_register, sram_select);
 
-        for (unsigned int i = 0; i < sizeof(buffer); i++)
+        for (unsigned int i = 0; i < 8192; i++)
             buffer[i] = rd(window_base + i);
     }
+
+    reset_banks();
+    printf("SRAM selection released\n");
+}
+
+
+static int sram_dump(const char *filename)
+{
+    uint8_t buffer[8192];
+    uint8_t verify[8192];
+    unsigned int ff = 0;
+    unsigned int zero = 0;
+    unsigned int mismatches = 0;
+    int result = 0;
+
+    if (flash_probe() != 0)
+        return 1;
+
+    printf("\n[SRAM DUMP]\n");
+
+    printf("SRAM read pass 1/2\n");
+    sram_read_buffer(buffer);
+
+    printf("SRAM verification interval: 100 ms\n");
+    bcm2835_delay(100);
+
+    printf("SRAM read pass 2/2\n");
+    sram_read_buffer(verify);
+
+    printf("\n[SRAM VERIFY]\n");
+
+    for (unsigned int i = 0; i < sizeof(buffer); i++) {
+        if (buffer[i] != verify[i]) {
+            if (mismatches == 0) {
+                fprintf(stderr,
+                        "First mismatch at SRAM offset %04XH: "
+                        "%02X != %02X\n",
+                        i, buffer[i], verify[i]);
+            }
+
+            mismatches++;
+        }
+    }
+
+    printf("Compared bytes: %u\n",
+           (unsigned int)sizeof(buffer));
+    printf("Mismatch bytes: %u\n", mismatches);
+
+    if (mismatches != 0) {
+        fprintf(stderr,
+                "SRAM VERIFY FAILED\n"
+                "No output file created.\n"
+                "DO NOT RETRY AUTOMATICALLY.\n");
+        return 1;
+    }
+
+    printf("SRAM VERIFY: PASS\n");
 
     for (unsigned int i = 0; i < sizeof(buffer); i++) {
         if (buffer[i] == 0xff)
@@ -350,10 +391,12 @@ static int sram_dump(const char *filename)
             zero++;
     }
 
-    /* Disable SRAM before any Flash command. */
-    reset_banks();
+    FILE *fp = fopen(filename, "wbx");
 
-    printf("SRAM selection released\n");
+    if (!fp) {
+        perror(filename);
+        return 1;
+    }
 
     if (fwrite(buffer, 1, sizeof(buffer), fp)
             != sizeof(buffer)) {
@@ -366,11 +409,19 @@ static int sram_dump(const char *filename)
         result = 1;
     }
 
+    if (result != 0) {
+        if (remove(filename) != 0)
+            perror("remove incomplete SRAM dump");
+
+        return result;
+    }
+
     printf("\n[SRAM FIRST 32 BYTES]\n");
 
     for (unsigned int i = 0; i < 32; i++) {
         if ((i & 15) == 0)
-            printf("\n%04X: ", (konami8 ? 0xb000 : window_base) + i);
+            printf("\n%04X: ",
+                   (konami8 ? 0xb000 : window_base) + i);
 
         printf("%02X ", buffer[i]);
     }
@@ -379,11 +430,10 @@ static int sram_dump(const char *filename)
     printf("FF bytes: %u\n", ff);
     printf("00 bytes: %u\n", zero);
 
-    if (result == 0)
-        printf("SRAM dump complete: %s (8192 bytes)\n",
-               filename);
+    printf("SRAM dump complete: %s (8192 bytes)\n",
+           filename);
 
-    return result;
+    return 0;
 }
 
 
@@ -2534,7 +2584,7 @@ int main(int argc, char **argv)
         }
     }
 
-    unsigned int startup_delay_ms = 0;
+    unsigned int startup_delay_ms = 600;
 
     const char *startup_env =
         getenv("SIMPLEMEGA_STARTUP_DELAY_MS");
@@ -2555,7 +2605,7 @@ int main(int argc, char **argv)
         }
     }
 
-    if (startup_delay_ms &&
+    if (startup_env &&
         (strcmp(command, "detect-test") != 0 ||
          recovery_mode ||
          bus_delay_us ||
