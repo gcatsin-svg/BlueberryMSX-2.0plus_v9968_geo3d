@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.24g"
+#define VERSION "0.24h"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -1705,6 +1705,46 @@ static void detect_failure_snapshot(
     }
 
     msxbus_debug_snapshot();
+
+    printf("\n[BUS DATA RETENTION TEST]\n");
+
+    static const uint16_t sources[] = {
+        0x4000, 0x4001, 0x4002, 0x4003,
+        0x4005, 0x4007, 0x4008, 0x400a
+    };
+
+    unsigned int matches = 0;
+    unsigned int total = 0;
+
+    for (unsigned int round = 0; round < 4; round++) {
+        printf("Round %u:\n", round + 1);
+
+        for (unsigned int i = 0;
+             i < sizeof(sources) / sizeof(sources[0]); i++) {
+
+            uint8_t source = rd(sources[i]);
+            uint8_t target = rd(addr);
+            uint8_t repeat = rd(addr);
+
+            printf("  ROM %04X=%02X -> "
+                   "%04X=%02X repeat=%02X %s\n",
+                   sources[i], source,
+                   addr, target, repeat,
+                   source == target ? "MATCH" : "DIFFERENT");
+
+            if (source == target)
+                matches++;
+
+            total++;
+        }
+    }
+
+    printf("Previous ROM data matches: %u / %u\n",
+           matches, total);
+
+    msxbus_debug_snapshot();
+
+    printf("[END BUS DATA RETENTION TEST]\n");
 
     printf("[END FAILURE SNAPSHOT]\n");
     fflush(stdout);
