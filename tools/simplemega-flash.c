@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VERSION "0.22d"
+#define VERSION "0.23a"
 #define FLASH_SIZE 524288u
 #define MAX_BANK_SIZE 16384u
 #define SECTOR_SIZE 4096u
@@ -629,12 +629,11 @@ static int flash_plan(const char *filename)
             if (new != 0xff)
                 non_ff++;
 
-            if (old != new) {
-                changed++;
+            if (old != 0xff)
+                need_erase = 1;
 
-                if ((old & new) != new)
-                    need_erase = 1;
-            }
+            if (old != new)
+                changed++;
         }
 
         changed_total += changed;
@@ -821,12 +820,11 @@ static int flash_write(const char *filename)
 
             uint8_t target = rom_image[offset + i];
 
-            if (current[i] != target) {
-                changed++;
+            if (current[i] != 0xff)
+                need_erase = 1;
 
-                if ((current[i] & target) != target)
-                    need_erase = 1;
-            }
+            if (current[i] != target)
+                changed++;
         }
 
         if (changed == 0) {
